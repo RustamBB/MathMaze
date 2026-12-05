@@ -1,0 +1,682 @@
+import type { SoundName } from '../core/audio';
+import {
+  angleDiff,
+  approachAngle,
+  closestPointOnSegment,
+  dist,
+  distToSegment,
+  type Segment,
+  type Vec,
+} from '../core/geometry';
+import type { MessageKey } from '../core/i18n';
+import { Rng } from '../core/rng';
+import { bfs } from '../maze/generate';
+import { CellLocator, SegmentIndex } from '../maze/spatial';
+import type { LevelConfig } from './levels';
+import { hasLineOfSight, lightFor, type LightState } from './lighting';
+import { exitPuzzle, gatePuzzle, shrinePuzzle, type Puzzle } from './puzzles';
+import { buildWorld, type GateDef, type PickupDef, type WorldDef } from './world';
+
+export const PLAYER_RADIUS = 13;
+const PLAYER_SPEED = 150;
+const BATTERY_PICKUP = 35;
+const WRONG_COST = 15;
+const HINT_COST = 25;
+const MAX_HEARTS = 3;
+const SHRINE_ATTEMPTS = 3;
+
+export interface Player {
+  pos: Vec;
+  cell: number;
+  aim: number;
+  battery: number;
+  hearts: number;
+  lightOn: boolean;
+  invulnerable: number;
+  moving: boolean;
+  stepTimer: number;
+  /** Seconds since the last damage, for the red flash. */
+  hurtFlash: number;
+}
+
+export interface GateState extends GateDef {
+  open: boolean;
+  /** 0 = closed, 1 = fully open (visual only). */
+  openAmount: number;
+  /** Puzzle solved from the back side; open for the walk back. */
+  unlocked: boolean;
+  seen: boolean;
+  /** Seconds left to show the revealed number. */
+  revealTimer: number;
+}
+
+export interface PickupState extends PickupDef {
+  taken: boolean;
+  attempts: number;
+}
+
+export interface Shadow {
+  id: number;
+  pos: Vec;
+  cell: number;
+  next: number;
+  prev: number;
+  exposure: number;
+  respawn: number;
+  phase: number;
+  lit: boolean;
+}
+
+export type PuzzleSource = { kind: 'gate'; gateId: number } | { kind: 'exit' } | { kind: 'shrine'; pickupId: number };
+
+export interface ActivePuzzle {
+  puzzle: Puzzle;
+  source: PuzzleSource;
+  hint: number | null;
+}
+
+export type SessionEvent =
+  | { type: 'sound'; name: SoundName }
+  | { type: 'toast'; key: MessageKey; vars?: Record<string, string | number>; tone?: 'good' | 'bad' | 'info' }
+  | { type: 'puzzle'; active: ActivePuzzle }
+  | { type: 'burst'; pos: Vec; hue: number; count?: number }
+  | { type: 'complete' }
+  | { type: 'gameover' };
+
+export interface Stats {
+  time: number;
+  mistakes: number;
+  hints: number;
+  recalled: number;
+  heartsLost: number;
+}
+
+export type AnswerResult =
+  | { correct: true }
+  | { correct: false; cost: 'battery' | 'heart'; closed: boolean; attemptsLeft?: number };
+
+export interface FrameInput {
+  move: Vec;
+  /** World-space point the flashlight should face, or null to follow movement. */
+  aimAt: Vec | null;
+  interact: boolean;
+  toggleLight: boolean;
+}
+
+/** All the mutable state of one attempt at a level, independent of rendering. */
+export class Session {
+  readonly world: WorldDef;
+  readonly config: LevelConfig;
+  readonly locator: CellLocator;
+  readonly wallIndex: SegmentIndex;
+  readonly player: Player;
+  readonly gates: GateState[];
+  readonly pickups: PickupState[];
+  readonly shadows: Shadow[] = [];
+  readonly visited: Uint8Array;
+  /** Increments whenever `visited` changes, so renderers can cache. */
+  visitedVersion = 0;
+  /** Gate ids in the order their numbers were first seen. */
+  readonly journal: number[] = [];
+  readonly stats: Stats = { time: 0, mistakes: 0, hints: 0, recalled: 0, heartsLost: 0 };
+  exitSeen = false;
+  finished = false;
+  time = 0;
+  /** Gate the player is standing at from the locked side, for HUD hints. */
+  interactTarget: PuzzleSource | null = null;
+  readonly events: SessionEvent[] = [];
+
+  private readonly rng: Rng;
+  private distField: Int32Array;
+  private bumpTimer = 0;
+  private puzzleCooldown = 0;
+  private exitArmed = true;
+  private readonly shrineArmed = new Set<number>();
+  private sightTimer = 0;
+  private tutorialFlags = new Set<string>();
+  private readonly scratch: Segment[] = [];
+
+  constructor(config: LevelConfig, numberSeed: number) {
+    this.config = config;
+    this.world = buildWorld(config, numberSeed);
+    this.rng = new Rng(numberSeed ^ 0xa5a5a5a5);
+    const maze = this.world.maze;
+    this.locator = new CellLocator(maze.layout.cells, maze.links);
+    this.wallIndex = new SegmentIndex(maze.walls);
+    this.visited = new Uint8Array(maze.layout.cells.length);
+
+    const start = maze.layout.cells[maze.start];
+    const firstStep = maze.solution[1];
+    const aim =
+      firstStep !== undefined
+        ? Math.atan2(maze.layout.cells[firstStep].center.y - start.center.y, maze.layout.cells[firstStep].center.x - start.center.x)
+        : 0;
+    this.player = {
+      pos: { ...start.center },
+      cell: maze.start,
+      aim,
+      battery: 100,
+      hearts: MAX_HEARTS,
+      lightOn: true,
+      invulnerable: 0,
+      moving: false,
+      stepTimer: 0,
+      hurtFlash: 99,
+    };
+    this.markVisited(maze.start);
+
+    this.gates = this.world.gates.map((g) => ({ ...g, open: false, openAmount: 0, unlocked: false, seen: false, revealTimer: 0 }));
+    this.pickups = this.world.pickups.map((p) => ({ ...p, taken: false, attempts: SHRINE_ATTEMPTS }));
+    for (const p of this.pickups) if (p.kind === 'shrine') this.shrineArmed.add(p.id);
+
+    this.distField = bfs(maze.links, maze.start).dist;
+    this.world.shadowSpawns.forEach((cell, id) => {
+      this.shadows.push({
+        id,
+        pos: { ...maze.layout.cells[cell].center },
+        cell,
+        next: cell,
+        prev: -1,
+        exposure: 0,
+        respawn: 0,
+        phase: this.rng.range(0, Math.PI * 2),
+        lit: false,
+      });
+    });
+
+    if (config.number === 1) this.emit({ type: 'toast', key: 'toast.welcome', tone: 'info' });
+  }
+
+  get maze() {
+    return this.world.maze;
+  }
+
+  get light(): LightState {
+    return lightFor(this.player.battery, this.player.lightOn, this.time);
+  }
+
+  /** Numbers of the gates on the start→exit path, in walking order. */
+  get pathNumbers(): number[] {
+    return this.gates.filter((g) => g.onPath).map((g) => g.number);
+  }
+
+  emit(e: SessionEvent): void {
+    this.events.push(e);
+  }
+
+  takeEvents(): SessionEvent[] {
+    return this.events.splice(0, this.events.length);
+  }
+
+  stars(): number {
+    const slips = this.stats.mistakes + this.stats.hints + this.stats.heartsLost;
+    if (slips === 0) return 3;
+    return slips <= 3 ? 2 : 1;
+  }
+
+  // ---------------------------------------------------------------------
+  // Frame update
+  // ---------------------------------------------------------------------
+
+  update(dt: number, input: FrameInput): void {
+    if (this.finished) return;
+    this.time += dt;
+    this.stats.time += dt;
+    this.puzzleCooldown = Math.max(0, this.puzzleCooldown - dt);
+    const p = this.player;
+    p.invulnerable = Math.max(0, p.invulnerable - dt);
+    p.hurtFlash += dt;
+
+    if (input.toggleLight) {
+      p.lightOn = !p.lightOn;
+      this.emit({ type: 'sound', name: 'toggle' });
+    }
+
+    this.movePlayer(dt, input);
+    this.updateAim(dt, input);
+    this.drainBattery(dt);
+    this.updateCell();
+    this.updateGates(dt, input);
+    this.updatePickups(input);
+    this.updateExit(input);
+    this.updateShadows(dt);
+    this.updateSight(dt);
+  }
+
+  private movePlayer(dt: number, input: FrameInput): void {
+    const p = this.player;
+    const speed = PLAYER_SPEED * Math.min(1, Math.hypot(input.move.x, input.move.y));
+    p.moving = speed > 1;
+    if (!p.moving) return;
+    const total = speed * dt;
+    const steps = Math.max(1, Math.ceil(total / 4));
+    const dir = { x: input.move.x / Math.hypot(input.move.x, input.move.y), y: input.move.y / Math.hypot(input.move.x, input.move.y) };
+    const stepLen = total / steps;
+    for (let i = 0; i < steps; i++) {
+      p.pos.x += dir.x * stepLen;
+      p.pos.y += dir.y * stepLen;
+      this.resolveCollisions();
+    }
+    p.stepTimer -= dt;
+    if (p.stepTimer <= 0) {
+      p.stepTimer = 0.32;
+      this.emit({ type: 'sound', name: 'step' });
+    }
+  }
+
+  /** Segments that currently block movement and light near `pos`. */
+  blockersNear(pos: Vec, radius: number, out: Segment[] = []): Segment[] {
+    this.wallIndex.around(pos, radius, out);
+    for (const g of this.gates) {
+      if (g.open) continue;
+      if (Math.abs(g.center.x - pos.x) > radius + 80 || Math.abs(g.center.y - pos.y) > radius + 80) continue;
+      for (const s of g.segments) out.push(s);
+    }
+    return out;
+  }
+
+  private resolveCollisions(): void {
+    const p = this.player;
+    this.scratch.length = 0;
+    const segs = this.blockersNear(p.pos, PLAYER_RADIUS + 40, this.scratch);
+    for (let iter = 0; iter < 3; iter++) {
+      let moved = false;
+      for (const s of segs) {
+        const cp = closestPointOnSegment(p.pos, s.a, s.b);
+        const dx = p.pos.x - cp.x;
+        const dy = p.pos.y - cp.y;
+        const d = Math.hypot(dx, dy);
+        if (d < PLAYER_RADIUS && d > 1e-6) {
+          const push = PLAYER_RADIUS - d;
+          p.pos.x += (dx / d) * push;
+          p.pos.y += (dy / d) * push;
+          moved = true;
+        }
+      }
+      if (!moved) break;
+    }
+  }
+
+  private updateAim(dt: number, input: FrameInput): void {
+    const p = this.player;
+    if (input.aimAt) {
+      const target = Math.atan2(input.aimAt.y - p.pos.y, input.aimAt.x - p.pos.x);
+      p.aim = approachAngle(p.aim, target, 18 * dt);
+    } else if (p.moving) {
+      const target = Math.atan2(input.move.y, input.move.x);
+      p.aim = approachAngle(p.aim, target, 7 * dt);
+    }
+  }
+
+  private drainBattery(dt: number): void {
+    const p = this.player;
+    if (!p.lightOn || p.battery <= 0) return;
+    p.battery = Math.max(0, p.battery - this.config.drain * dt);
+    if (p.battery === 0) {
+      this.emit({ type: 'toast', key: 'toast.noBattery', tone: 'bad' });
+      this.emit({ type: 'sound', name: 'toggle' });
+    }
+  }
+
+  private markVisited(cell: number): void {
+    if (cell >= 0 && !this.visited[cell]) {
+      this.visited[cell] = 1;
+      this.visitedVersion++;
+    }
+  }
+
+  private updateCell(): void {
+    const p = this.player;
+    const cell = this.locator.locate(p.pos, p.cell);
+    if (cell < 0 || cell === p.cell) return;
+    const prev = p.cell;
+    p.cell = cell;
+    this.markVisited(cell);
+    this.distField = bfs(this.maze.links, cell).dist;
+
+    for (const g of this.gates) {
+      if (g.from === prev && g.to === cell) this.revealGate(g);
+      else if (g.from === cell && g.to === prev) g.unlocked = false;
+    }
+    if (cell === this.maze.exit) this.exitArmed = true;
+  }
+
+  private revealGate(g: GateState): void {
+    g.revealTimer = 3.2;
+    if (!g.seen) {
+      g.seen = true;
+      this.journal.push(g.id);
+    }
+    this.emit({ type: 'sound', name: 'reveal' });
+    this.emit({ type: 'toast', key: 'toast.reveal', vars: { n: g.number }, tone: 'info' });
+    this.emit({ type: 'burst', pos: g.center, hue: g.hue, count: 26 });
+    if (!this.tutorialFlags.has('firstGate') && this.config.number <= 2) {
+      this.tutorialFlags.add('firstGate');
+      this.emit({ type: 'toast', key: 'toast.firstGate', tone: 'info' });
+    }
+  }
+
+  private gateDistance(g: GateState, pos: Vec): number {
+    let best = Infinity;
+    for (const s of g.segments) best = Math.min(best, distToSegment(pos, s.a, s.b));
+    return best;
+  }
+
+  private updateGates(dt: number, input: FrameInput): void {
+    const p = this.player;
+    let bumping: GateState | null = null;
+    this.interactTarget = null;
+
+    for (const g of this.gates) {
+      g.revealTimer = Math.max(0, g.revealTimer - dt);
+      const d = this.gateDistance(g, p.pos);
+      const overlapping = d < PLAYER_RADIUS + 1;
+      const want =
+        (p.cell === g.from && d < 70) || (g.unlocked && d < 90) || (g.open && overlapping);
+      if (want !== g.open) {
+        g.open = want;
+        if (d < 200) this.emit({ type: 'sound', name: want ? 'gateOpen' : 'gateClose' });
+      }
+      g.openAmount += ((g.open ? 1 : 0) - g.openAmount) * Math.min(1, dt * 8);
+
+      if (!g.open && p.cell === g.to && d < PLAYER_RADIUS + 10) {
+        this.interactTarget = { kind: 'gate', gateId: g.id };
+        const toward = (g.center.x - p.pos.x) * input.move.x + (g.center.y - p.pos.y) * input.move.y;
+        if (toward > 0) bumping = g;
+        if (!this.tutorialFlags.has('backside') && this.config.number <= 2) {
+          this.tutorialFlags.add('backside');
+          this.emit({ type: 'toast', key: 'toast.backside', tone: 'info' });
+        }
+      }
+    }
+
+    if (bumping) this.bumpTimer += dt;
+    else this.bumpTimer = 0;
+
+    const target = this.interactTarget;
+    if (target && target.kind === 'gate' && (input.interact || (this.bumpTimer > 0.35 && this.puzzleCooldown <= 0))) {
+      this.bumpTimer = 0;
+      const g = this.gates[target.gateId];
+      this.openPuzzle({ puzzle: gatePuzzle(g.number, this.config.tier, this.rng), source: target, hint: null });
+    }
+  }
+
+  private updatePickups(input: FrameInput): void {
+    const p = this.player;
+    for (const pk of this.pickups) {
+      if (pk.taken) continue;
+      const d = dist(p.pos, pk.pos);
+      if (pk.kind === 'battery') {
+        if (d < 28) {
+          pk.taken = true;
+          const before = p.battery;
+          p.battery = Math.min(100, p.battery + BATTERY_PICKUP);
+          this.emit({ type: 'sound', name: 'pickup' });
+          this.emit({ type: 'toast', key: 'toast.battery', vars: { n: Math.round(p.battery - before) }, tone: 'good' });
+          this.emit({ type: 'burst', pos: pk.pos, hue: 110, count: 16 });
+        }
+        continue;
+      }
+      // Shrine: opens its puzzle when stepped on, or on E while standing on it.
+      if (d < 34) {
+        if (!this.interactTarget) this.interactTarget = { kind: 'shrine', pickupId: pk.id };
+        if ((this.shrineArmed.has(pk.id) && this.puzzleCooldown <= 0) || input.interact) {
+          this.shrineArmed.delete(pk.id);
+          this.openPuzzle({ puzzle: shrinePuzzle(this.config.tier, this.rng), source: { kind: 'shrine', pickupId: pk.id }, hint: null });
+        }
+      } else if (d > 60) {
+        this.shrineArmed.add(pk.id);
+      }
+    }
+  }
+
+  private updateExit(input: FrameInput): void {
+    const p = this.player;
+    const exitCell = this.maze.layout.cells[this.maze.exit];
+    if (p.cell !== this.maze.exit) return;
+    const d = dist(p.pos, exitCell.center);
+    if (d > 30) return;
+    if (!this.interactTarget) this.interactTarget = { kind: 'exit' };
+    if ((this.exitArmed && this.puzzleCooldown <= 0) || input.interact) {
+      this.exitArmed = false;
+      const numbers = this.pathNumbers;
+      if (numbers.length === 0) {
+        this.finish();
+        return;
+      }
+      this.openPuzzle({ puzzle: exitPuzzle(numbers, this.config.tier, this.rng), source: { kind: 'exit' }, hint: null });
+    }
+  }
+
+  private openPuzzle(active: ActivePuzzle): void {
+    this.emit({ type: 'sound', name: 'click' });
+    this.emit({ type: 'puzzle', active });
+  }
+
+  // ---------------------------------------------------------------------
+  // Light and visibility
+  // ---------------------------------------------------------------------
+
+  /** Is world point `q` currently lit by the player's light (with occlusion)? */
+  isLit(q: Vec, margin = 0): boolean {
+    const p = this.player;
+    const light = this.light;
+    const d = dist(p.pos, q);
+    let inside = d < light.ambientRadius + margin;
+    if (!inside && light.coneRadius > 0 && d < light.coneRadius + margin) {
+      const ang = Math.atan2(q.y - p.pos.y, q.x - p.pos.x);
+      inside = Math.abs(angleDiff(ang, p.aim)) < light.coneHalfAngle + margin / Math.max(d, 1);
+    }
+    if (!inside) return false;
+    const segs = this.blockersNear(
+      { x: (p.pos.x + q.x) / 2, y: (p.pos.y + q.y) / 2 },
+      d / 2 + 8,
+      [],
+    );
+    return hasLineOfSight(p.pos, q, segs);
+  }
+
+  private updateSight(dt: number): void {
+    this.sightTimer -= dt;
+    if (this.sightTimer > 0) return;
+    this.sightTimer = 0.2;
+    if (!this.exitSeen) {
+      const exit = this.maze.layout.cells[this.maze.exit].center;
+      if (this.player.cell === this.maze.exit || this.isLit(exit, 10)) {
+        this.exitSeen = true;
+        this.emit({ type: 'toast', key: 'toast.exitSeen', tone: 'good' });
+        this.emit({ type: 'sound', name: 'reveal' });
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Shadows
+  // ---------------------------------------------------------------------
+
+  private farCellForShadow(): number {
+    const candidates: number[] = [];
+    this.distField.forEach((d, i) => {
+      if (d >= 9 && i !== this.maze.exit) candidates.push(i);
+    });
+    if (candidates.length === 0) {
+      let best = 0;
+      this.distField.forEach((d, i) => {
+        if (d > this.distField[best]) best = i;
+      });
+      return best;
+    }
+    return this.rng.pick(candidates);
+  }
+
+  private updateShadows(dt: number): void {
+    const p = this.player;
+    const cells = this.maze.layout.cells;
+    for (const s of this.shadows) {
+      s.phase += dt;
+      if (s.respawn > 0) {
+        s.respawn -= dt;
+        if (s.respawn <= 0) {
+          const c = this.farCellForShadow();
+          s.cell = c;
+          s.next = c;
+          s.prev = -1;
+          s.pos = { ...cells[c].center };
+          s.exposure = 0;
+        }
+        continue;
+      }
+
+      s.lit = this.isLit(s.pos, 12);
+      if (s.lit) {
+        s.exposure += dt;
+        if (s.exposure > 1.4) {
+          s.respawn = 10;
+          this.emit({ type: 'sound', name: 'shadow' });
+          this.emit({ type: 'burst', pos: { ...s.pos }, hue: 260, count: 30 });
+          continue;
+        }
+      } else {
+        s.exposure = Math.max(0, s.exposure - dt * 0.6);
+      }
+
+      const huntRange = 7;
+      const myDist = this.distField[s.cell];
+      const hunting = !s.lit && myDist >= 0 && myDist <= huntRange;
+      const target = s.next === p.cell || s.cell === p.cell ? p.pos : cells[s.next].center;
+      const speed = s.lit ? 115 : hunting ? 92 : 50;
+      const dx = target.x - s.pos.x;
+      const dy = target.y - s.pos.y;
+      const d = Math.hypot(dx, dy);
+      if (d > 1e-3) {
+        const step = Math.min(d, speed * dt);
+        s.pos.x += (dx / d) * step;
+        s.pos.y += (dy / d) * step;
+      }
+
+      if (s.next !== s.cell && dist(s.pos, cells[s.next].center) < 6) {
+        s.prev = s.cell;
+        s.cell = s.next;
+      }
+      if (s.next === s.cell && (s.cell !== p.cell || s.lit)) {
+        s.next = this.chooseShadowStep(s, hunting);
+      }
+
+      if (dist(s.pos, p.pos) < PLAYER_RADIUS + 13 && p.invulnerable <= 0) {
+        this.hurt();
+        s.respawn = 6;
+        this.emit({ type: 'burst', pos: { ...s.pos }, hue: 260, count: 20 });
+      }
+    }
+  }
+
+  private chooseShadowStep(s: Shadow, hunting: boolean): number {
+    const links = this.maze.links[s.cell];
+    if (links.length === 0) return s.cell;
+    if (s.lit) {
+      // Flee: go to the neighbor farthest from the player.
+      return links.reduce((best, n) => (this.distField[n] > this.distField[best] ? n : best), links[0]);
+    }
+    if (hunting) {
+      return links.reduce((best, n) => (this.distField[n] < this.distField[best] ? n : best), links[0]);
+    }
+    const options = links.length > 1 ? links.filter((n) => n !== s.prev) : links;
+    return this.rng.pick(options);
+  }
+
+  private hurt(): void {
+    const p = this.player;
+    p.hearts = Math.max(0, p.hearts - 1);
+    p.invulnerable = 2;
+    p.hurtFlash = 0;
+    this.stats.heartsLost++;
+    this.emit({ type: 'sound', name: 'hurt' });
+    this.emit({ type: 'toast', key: 'toast.hurt', tone: 'bad' });
+    if (p.hearts === 0) {
+      this.finished = true;
+      this.emit({ type: 'gameover' });
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Puzzle answers (called by the UI while the game is paused)
+  // ---------------------------------------------------------------------
+
+  submit(active: ActivePuzzle, value: number): AnswerResult {
+    const p = this.player;
+    if (value === active.puzzle.answer) {
+      this.emit({ type: 'sound', name: 'correct' });
+      switch (active.source.kind) {
+        case 'gate': {
+          const g = this.gates[active.source.gateId];
+          g.unlocked = true;
+          this.stats.recalled++;
+          this.emit({ type: 'burst', pos: g.center, hue: g.hue, count: 20 });
+          break;
+        }
+        case 'shrine': {
+          const pk = this.pickups[active.source.pickupId];
+          pk.taken = true;
+          p.battery = 100;
+          this.emit({ type: 'toast', key: 'toast.shrine', tone: 'good' });
+          this.emit({ type: 'burst', pos: pk.pos, hue: 45, count: 30 });
+          break;
+        }
+        case 'exit':
+          this.stats.recalled += this.pathNumbers.length;
+          this.finish();
+          break;
+      }
+      this.puzzleCooldown = 0.6;
+      return { correct: true };
+    }
+
+    this.stats.mistakes++;
+    this.emit({ type: 'sound', name: 'wrong' });
+    if (active.source.kind === 'shrine') {
+      const pk = this.pickups[active.source.pickupId];
+      pk.attempts--;
+      const closed = pk.attempts <= 0;
+      if (closed) {
+        pk.taken = true;
+        this.emit({ type: 'toast', key: 'toast.shrineUsed', tone: 'bad' });
+      }
+      // Shrines cost nothing but an attempt; they are a bonus, not a trap.
+      return { correct: false, cost: 'battery', closed, attemptsLeft: pk.attempts };
+    }
+    const cost = this.pay(WRONG_COST);
+    return { correct: false, cost, closed: this.finished };
+  }
+
+  /** Reveals the gate number at a price. Returns the number. */
+  useHint(active: ActivePuzzle): number | null {
+    if (active.source.kind !== 'gate' || active.hint !== null) return active.hint;
+    this.stats.hints++;
+    this.pay(HINT_COST);
+    active.hint = this.gates[active.source.gateId].number;
+    return active.hint;
+  }
+
+  /** Takes battery, or a heart when the battery cannot cover it. */
+  private pay(amount: number): 'battery' | 'heart' {
+    const p = this.player;
+    if (p.battery >= amount) {
+      p.battery -= amount;
+      return 'battery';
+    }
+    this.hurt();
+    return 'heart';
+  }
+
+  cancelPuzzle(): void {
+    this.puzzleCooldown = 1.5;
+    this.bumpTimer = 0;
+  }
+
+  private finish(): void {
+    if (this.finished) return;
+    this.finished = true;
+    this.emit({ type: 'sound', name: 'win' });
+    this.emit({ type: 'complete' });
+  }
+}

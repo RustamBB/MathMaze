@@ -1,0 +1,71 @@
+# MathMaze
+
+A flashlight maze game played in the dark. As you walk forward through a gate,
+a number lights up on it, and you have to remember it. Gates are locked from
+behind: to go back, you solve a problem about the number you saw. The exit door
+asks for a code built from the gate numbers along the way.
+
+Runs in the browser with no install. Works with a keyboard and mouse, or with touch on a phone.
+
+## Features
+
+- **Four maze shapes**, all procedurally generated: square halls, honeycomb
+  (hex), triangle caves and a round tower (polar rings). Square and hex boards can
+  also use circle or diamond masks.
+- **Real-time lighting**: the flashlight cone and the ambient glow are
+  ray-cast against the walls, so you only see what the light actually reaches.
+  Walls you have already passed stay faintly in memory.
+- **Memory gates**: forward is free and shows the number; going back asks a
+  question that gets harder with each tier (recall → ± → × → two-step).
+- **Battery** drains while the light is on. Batteries are scattered through
+  the maze, and shrines refill the light when you solve their problem.
+- **Shadows** hunt you in the dark and flee from the light.
+- 15 campaign levels plus endless levels, star ratings and saved progress.
+- Uzbek and English UI, an easy mode (seen numbers listed) and a hard mode (keep
+  them in your head), and synthesized sound with no asset files.
+
+## Controls
+
+| Action          | Keyboard / mouse       | Touch                   |
+| --------------- | ---------------------- | ----------------------- |
+| Move            | WASD / arrow keys      | Drag anywhere           |
+| Aim flashlight  | Mouse                  | Follows movement        |
+| Flashlight on/off | F                    | 🔦 button               |
+| Open / interact | E, Space or walk into it | E button              |
+| Pause           | Esc / P                | ⏸ button                |
+
+## Development
+
+```bash
+npm install
+```
+
+```bash
+npm run dev
+```
+
+```bash
+npm test
+```
+
+```bash
+npm run build
+```
+
+`npm run build` type-checks and writes a static site to `dist/`. Open the game
+with `?debug` to get `window.mathmaze` for automated play-testing.
+
+## Code layout
+
+```
+src/
+  core/   geometry, seeded RNG, i18n, storage, WebAudio synth
+  maze/   shape polygons → generic cell layout → carved maze, spatial indexes
+  game/   levels, puzzles, world building, session (rules), lighting, renderer, input, game loop
+  ui/     DOM menus, HUD, puzzle keypad, toasts
+tests/    maze, puzzle and world-building tests (Vitest)
+```
+
+All maze shapes go through one path. Each shape only produces cell polygons.
+`buildLayout` finds shared edges between them, and the same generator, renderer
+and physics then work on any shape.

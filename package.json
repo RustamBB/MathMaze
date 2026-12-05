@@ -1,0 +1,19 @@
+{
+  "name": "mathmaze",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "A flashlight maze game in the dark where numbers you remember open the way back.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  }
+}

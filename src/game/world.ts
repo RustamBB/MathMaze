@@ -1,0 +1,157 @@
+import { segmentMidpoint, type Segment, type Vec } from '../core/geometry';
+import { Rng } from '../core/rng';
+import { generateMaze, inSubtree, subtreeSizes, treeChildren } from '../maze/generate';
+import { pairKey, type Maze } from '../maze/types';
+import type { LevelConfig } from './levels';
+import { drawGateNumbers } from './puzzles';
+
+export interface GateDef {
+  id: number;
+  /** Cell on the start side; passing from here is free and reveals the number. */
+  from: number;
+  /** Cell on the far side; going back from here requires solving a puzzle. */
+  to: number;
+  number: number;
+  onPath: boolean;
+  segments: Segment[];
+  center: Vec;
+  /** Colour hue so the player can tell gates apart. */
+  hue: number;
+}
+
+export type PickupKind = 'battery' | 'shrine';
+
+export interface PickupDef {
+  id: number;
+  kind: PickupKind;
+  cell: number;
+  pos: Vec;
+}
+
+export interface WorldDef {
+  config: LevelConfig;
+  maze: Maze;
+  gates: GateDef[];
+  pickups: PickupDef[];
+  shadowSpawns: number[];
+}
+
+const GATE_HUES = [42, 190, 320, 120, 270, 0, 160, 220];
+
+/** Cells that are leaves of the passage tree (dead ends). */
+function deadEnds(maze: Maze): number[] {
+  return maze.links
+    .map((l, i) => (l.length === 1 && i !== maze.start && i !== maze.exit ? i : -1))
+    .filter((i) => i >= 0);
+}
+
+/** Picks path edges spread evenly between start and exit, away from both ends. */
+function choosePathGateEdges(solution: number[], count: number): number[] {
+  const edges = solution.length - 1;
+  if (edges < 4 || count <= 0) return [];
+  const lo = 2;
+  const hi = edges - 2; // keep the last edge free so the exit is not right behind a gate
+  const usable = hi - lo + 1;
+  const n = Math.min(count, Math.max(1, Math.floor(usable / 3)));
+  const picks: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const idx = lo + Math.floor(((i + 0.5) * usable) / n);
+    if (!picks.includes(idx)) picks.push(idx);
+  }
+  return picks;
+}
+
+export function buildWorld(config: LevelConfig, numberSeed: number): WorldDef {
+  const layoutRng = new Rng(config.seed);
+  const maze = generateMaze(config.shape, layoutRng);
+  const rng = new Rng(numberSeed);
+
+  const adjacencyEdges = new Map<string, Segment[]>();
+  for (const a of maze.layout.adjacencies) adjacencyEdges.set(pairKey(a.a, a.b), a.edges);
+  const onSolution = new Set(maze.solution);
+  const sizes = subtreeSizes(maze);
+  const children = treeChildren(maze);
+
+  // --- Gates -------------------------------------------------------------
+  const gateEdges: { from: number; to: number; onPath: boolean }[] = [];
+  for (const idx of choosePathGateEdges(maze.solution, config.pathGates)) {
+    gateEdges.push({ from: maze.solution[idx], to: maze.solution[idx + 1], onPath: true });
+  }
+
+  const branchRoots: { from: number; to: number; size: number }[] = [];
+  for (const cell of maze.solution) {
+    for (const ch of children[cell]) {
+      if (!onSolution.has(ch) && sizes[ch] >= 3) branchRoots.push({ from: cell, to: ch, size: sizes[ch] });
+    }
+  }
+  branchRoots.sort((a, b) => b.size - a.size);
+  for (const b of branchRoots.slice(0, config.sideGates)) gateEdges.push({ ...b, onPath: false });
+
+  const numbers = drawGateNumbers(config.tier, gateEdges.length, rng);
+  const gates: GateDef[] = gateEdges.map((e, id) => {
+    const segments = adjacencyEdges.get(pairKey(e.from, e.to)) ?? [];
+    const mids = segments.map(segmentMidpoint);
+    const center = mids.reduce((acc, m) => ({ x: acc.x + m.x / mids.length, y: acc.y + m.y / mids.length }), { x: 0, y: 0 });
+    return {
+      id,
+      from: e.from,
+      to: e.to,
+      number: numbers[id],
+      onPath: e.onPath,
+      segments,
+      center,
+      hue: GATE_HUES[id % GATE_HUES.length],
+    };
+  });
+  // Path gates in walking order make "first"/"last" exit codes meaningful.
+  const pathOrder = new Map(maze.solution.map((c, i) => [c, i]));
+  gates.sort((a, b) => {
+    if (a.onPath !== b.onPath) return a.onPath ? -1 : 1;
+    if (a.onPath) return (pathOrder.get(a.from) ?? 0) - (pathOrder.get(b.from) ?? 0);
+    return a.id - b.id;
+  });
+  gates.forEach((g, i) => {
+    g.id = i;
+    g.hue = GATE_HUES[i % GATE_HUES.length];
+  });
+
+  // --- Pickups -----------------------------------------------------------
+  // Rewards go first into dead ends behind side gates, then any other dead end,
+  // deepest first, so exploring a gated branch is usually worth it.
+  const sideRoots = gates.filter((g) => !g.onPath).map((g) => g.to);
+  const ends = deadEnds(maze);
+  const gatedEnds = ends.filter((c) => sideRoots.some((r) => inSubtree(maze, c, r)));
+  const otherEnds = ends.filter((c) => !gatedEnds.includes(c));
+  rng.shuffle(gatedEnds);
+  rng.shuffle(otherEnds);
+  otherEnds.sort((a, b) => maze.depth[b] - maze.depth[a]);
+
+  const pool = [...gatedEnds, ...otherEnds];
+  const used = new Set<number>([maze.start, maze.exit]);
+  const pickups: PickupDef[] = [];
+  const take = (kind: PickupKind, count: number) => {
+    for (let i = 0; i < count; i++) {
+      let cell = pool.find((c) => !used.has(c));
+      if (cell === undefined) {
+        // Not enough dead ends: fall back to any free cell off the solution path.
+        const free = maze.layout.cells.map((c) => c.id).filter((c) => !used.has(c) && !onSolution.has(c));
+        if (free.length === 0) return;
+        cell = rng.pick(free);
+      }
+      used.add(cell);
+      pickups.push({ id: pickups.length, kind, cell, pos: { ...maze.layout.cells[cell].center } });
+    }
+  };
+  take('shrine', config.shrines);
+  take('battery', config.batteries);
+
+  // --- Shadows -----------------------------------------------------------
+  const maxDepth = Math.max(...maze.depth);
+  const far = maze.layout.cells
+    .map((c) => c.id)
+    .filter((c) => maze.depth[c] > Math.max(6, maxDepth * 0.35) && c !== maze.exit);
+  rng.shuffle(far);
+  const shadowSpawns = far.slice(0, config.shadows);
+
+  return { config, maze, gates, pickups, shadowSpawns };
+}
