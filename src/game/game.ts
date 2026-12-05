@@ -206,6 +206,9 @@ export class Game {
       case 'burst':
         this.renderer.burst(e.pos, e.hue, e.count);
         break;
+      case 'ripple':
+        this.renderer.ripple(e.pos, e.strength);
+        break;
       case 'puzzle':
         if (this.state !== 'playing') break;
         this.activePuzzle = e.active;

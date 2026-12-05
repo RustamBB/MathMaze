@@ -5,6 +5,8 @@ import { drawFootprint, drawTraveller } from './character';
 import { castRays } from './lighting';
 import { FOOTPRINT_LIFE, TORCH_RADIUS, type GateState, type Session } from './session';
 import { drawTorch, flameSway, torchFlicker } from './torch';
+import { DustField } from './dust';
+import type { PuddleDef } from './puddles';
 
 interface Theme {
   bg: string;
@@ -80,6 +82,9 @@ export class Renderer {
   private rememberedVersion = -1;
   private exitGlow: StaticGlow | null = null;
   private shrineGlows = new Map<number, StaticGlow>();
+  private readonly dust = new DustField();
+  private puddlePaths = new Map<number, Path2D>();
+  private ripples: { pos: Vec; born: number; strength: number }[] = [];
   /** Occluded flashlight polygon from the latest darkness pass. */
   private conePoly: Vec[] = [];
 
@@ -109,6 +114,10 @@ export class Renderer {
   setSession(session: Session): void {
     this.session = session;
     this.particles = [];
+    this.ripples = [];
+    this.dust.reset(session.player.pos);
+    this.puddlePaths.clear();
+    for (const pd of session.puddles) this.puddlePaths.set(pd.id, smoothClosedPath(pd.poly));
     this.theme = THEMES[session.maze.shape.kind];
     const cells = session.maze.layout.cells;
     this.floorPaths = [new Path2D(), new Path2D(), new Path2D()];
@@ -176,6 +185,9 @@ export class Renderer {
     this.camera.x += (tx - this.camera.x) * k;
     this.camera.y += (ty - this.camera.y) * k;
 
+    this.dust.update(dt, this.camera, s.time, p.moving ? p.pos : null);
+    this.ripples = this.ripples.filter((r) => s.time - r.born < 1.8);
+
     // Embers drifting up from burning torches.
     for (const t of s.torches) {
       if (!t.lit || !this.inView(t.pos, 40) || Math.random() > dt * 4) continue;
@@ -212,6 +224,7 @@ export class Renderer {
 
     this.worldTransform(ctx);
     this.drawFloor(ctx);
+    this.drawPuddles(ctx, s);
     this.drawFootprints(ctx, s);
     this.drawExit(ctx, s, false);
     this.drawPickups(ctx, s);
@@ -219,6 +232,8 @@ export class Renderer {
     this.drawTorches(ctx, s, false);
     this.drawGates(ctx, s);
     this.drawShadows(ctx, s);
+    // Dust is drawn under the darkness, so it only shows where light falls.
+    this.dust.draw(ctx, s.time);
 
     this.drawDarkness(s);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -525,6 +540,135 @@ export class Renderer {
     ctx.restore();
   }
 
+  ripple(pos: Vec, strength: number): void {
+    if (this.session) this.ripples.push({ pos, born: this.session.time, strength });
+  }
+
+  /**
+   * Water on the floor: a dark glossy surface with a wet rim, the
+   * flashlight's sheen, reflected torch flames and spreading ripples. Drawn
+   * under the darkness layer, so a puddle only gleams where light reaches it.
+   */
+  private drawPuddles(ctx: CanvasRenderingContext2D, s: Session): void {
+    const p = s.player;
+    const light = s.light;
+    for (const pd of s.puddles) {
+      if (!this.inView(pd.center, pd.radius + 10)) continue;
+      const path = this.puddlePaths.get(pd.id);
+      if (!path) continue;
+
+      // Damp rim where the floor around the water is darker.
+      ctx.strokeStyle = 'rgba(0,0,0,0.12)';
+      ctx.lineWidth = 9;
+      ctx.lineJoin = 'round';
+      ctx.stroke(path);
+      const body = ctx.createRadialGradient(pd.center.x, pd.center.y, 0, pd.center.x, pd.center.y, pd.radius * 1.2);
+      body.addColorStop(0, 'rgba(14,22,34,0.92)');
+      body.addColorStop(1, 'rgba(26,36,52,0.75)');
+      ctx.fillStyle = body;
+      ctx.fill(path);
+
+      ctx.save();
+      ctx.clip(path);
+      ctx.globalCompositeOperation = 'lighter';
+
+      if (light.coneRadius > 0) {
+        // Specular sheen: the beam's reflection sits on the side of the
+        // puddle facing the traveller, stretched along the beam.
+        const dx = pd.center.x - p.pos.x;
+        const dy = pd.center.y - p.pos.y;
+        const d = Math.hypot(dx, dy) || 1;
+        const hx = pd.center.x - (dx / d) * pd.radius * 0.35;
+        const hy = pd.center.y - (dy / d) * pd.radius * 0.35;
+        const sheen = ctx.createRadialGradient(hx, hy, 0, hx, hy, pd.radius);
+        sheen.addColorStop(0, `rgba(205,225,255,${0.32 * light.intensity})`);
+        sheen.addColorStop(1, 'rgba(205,225,255,0)');
+        ctx.fillStyle = sheen;
+        ctx.fillRect(pd.bounds.minX - 5, pd.bounds.minY - 5, pd.bounds.maxX - pd.bounds.minX + 10, pd.bounds.maxY - pd.bounds.minY + 10);
+        ctx.save();
+        ctx.translate(hx, hy);
+        ctx.rotate(Math.atan2(dy, dx));
+        const streak = ctx.createRadialGradient(0, 0, 0, 0, 0, pd.radius * 0.8);
+        streak.addColorStop(0, `rgba(255,248,225,${0.35 * light.intensity})`);
+        streak.addColorStop(1, 'rgba(255,248,225,0)');
+        ctx.fillStyle = streak;
+        ctx.scale(1.6, 0.35);
+        ctx.beginPath();
+        ctx.arc(0, 0, pd.radius * 0.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Burning torches nearby show up as wavering flames in the water.
+      for (const t of s.torches) {
+        if (!t.lit) continue;
+        const td = Math.hypot(t.pos.x - pd.center.x, t.pos.y - pd.center.y);
+        if (td > TORCH_RADIUS) continue;
+        const f = torchFlicker(s.time, t.seed);
+        const k = Math.min(0.6, (pd.radius * 0.7) / Math.max(td, 1));
+        const rx = pd.center.x + (t.pos.x - pd.center.x) * k + Math.sin(s.time * 3 + t.seed) * 1.2;
+        const ry = pd.center.y + (t.pos.y - pd.center.y) * k;
+        const strength = (1 - td / TORCH_RADIUS) * f;
+        ctx.save();
+        ctx.translate(rx, ry);
+        ctx.rotate(Math.atan2(t.pos.y - pd.center.y, t.pos.x - pd.center.x));
+        ctx.scale(1.8, 0.55);
+        const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 9);
+        g.addColorStop(0, `rgba(255,210,120,${0.75 * strength})`);
+        g.addColorStop(0.5, `rgba(255,120,40,${0.35 * strength})`);
+        g.addColorStop(1, 'rgba(255,90,20,0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(0, 0, 9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Slow shimmer: short glints drifting across the surface.
+      ctx.strokeStyle = 'rgba(170,200,240,0.05)';
+      ctx.lineWidth = 0.8;
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 3; i++) {
+        const off = Math.sin(s.time * 0.6 + i * 2.1 + pd.id) * pd.radius * 0.3;
+        const cx = pd.center.x + off;
+        const cy = pd.center.y + (i - 1) * pd.radius * 0.35;
+        const half = pd.radius * (0.18 + 0.06 * Math.sin(s.time + i));
+        ctx.beginPath();
+        ctx.moveTo(cx - half, cy - half * 0.25);
+        ctx.quadraticCurveTo(cx, cy + half * 0.1, cx + half, cy - half * 0.25);
+        ctx.stroke();
+      }
+
+      this.drawRipples(ctx, s, pd);
+      ctx.restore();
+
+      // Bright meniscus along the water's edge.
+      ctx.strokeStyle = 'rgba(160,190,230,0.2)';
+      ctx.lineWidth = 1;
+      ctx.stroke(path);
+    }
+  }
+
+  private drawRipples(ctx: CanvasRenderingContext2D, s: Session, pd: PuddleDef): void {
+    const b = pd.bounds;
+    for (const r of this.ripples) {
+      if (r.pos.x < b.minX - 2 || r.pos.x > b.maxX + 2 || r.pos.y < b.minY - 2 || r.pos.y > b.maxY + 2) continue;
+      const age = s.time - r.born;
+      for (let ring = 0; ring < 3; ring++) {
+        const a = age - ring * 0.18;
+        if (a <= 0) continue;
+        const radius = a * 34 * (0.6 + r.strength * 0.6);
+        const alpha = Math.max(0, 1 - a / 1.5) * r.strength * (0.55 - ring * 0.13);
+        if (alpha <= 0) continue;
+        ctx.strokeStyle = `rgba(190,215,255,${alpha})`;
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.ellipse(r.pos.x, r.pos.y, radius, radius * 0.9, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+  }
+
   /** Is a world point within `margin` of the visible screen area? */
   private inView(p: Vec, margin: number): boolean {
     const hw = this.width / 2 / this.zoom + margin;
@@ -641,8 +785,9 @@ export class Renderer {
   private drawFootprints(ctx: CanvasRenderingContext2D, s: Session): void {
     for (const f of s.footprints) {
       const age = s.time - f.born;
-      if (age > FOOTPRINT_LIFE) continue;
-      drawFootprint(ctx, f.pos, f.angle, 0.32 * (1 - age / FOOTPRINT_LIFE));
+      const life = FOOTPRINT_LIFE * (1 + f.wet);
+      if (age > life) continue;
+      drawFootprint(ctx, f.pos, f.angle, 0.32 * (1 - age / life), f.wet * Math.max(0, 1 - age / 25));
     }
   }
 
@@ -734,4 +879,19 @@ function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
   ctx.arcTo(x, y + h, x, y, r);
   ctx.arcTo(x, y, x + w, y, r);
   ctx.closePath();
+}
+
+/** Closed outline through the midpoints of a polygon's edges, for soft blobby shapes. */
+function smoothClosedPath(poly: readonly Vec[]): Path2D {
+  const path = new Path2D();
+  const n = poly.length;
+  const mid = (a: Vec, b: Vec) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  const start = mid(poly[n - 1], poly[0]);
+  path.moveTo(start.x, start.y);
+  for (let i = 0; i < n; i++) {
+    const m = mid(poly[i], poly[(i + 1) % n]);
+    path.quadraticCurveTo(poly[i].x, poly[i].y, m.x, m.y);
+  }
+  path.closePath();
+  return path;
 }

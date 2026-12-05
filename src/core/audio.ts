@@ -13,7 +13,9 @@ export type SoundName =
   | 'toggle'
   | 'shadow'
   | 'ignite'
-  | 'crackle';
+  | 'crackle'
+  | 'splash'
+  | 'drip';
 
 interface Tone {
   freq: number;
@@ -65,6 +67,15 @@ const SOUNDS: Record<SoundName, Tone[]> = {
     { freq: 120, to: 220, dur: 0.5, type: 'triangle', gain: 0.05, delay: 0.05 },
   ],
   crackle: [{ freq: 2600, dur: 0.03, noise: true, gain: 0.07 }],
+  splash: [
+    { freq: 1400, dur: 0.12, noise: true, gain: 0.16 },
+    { freq: 700, dur: 0.28, noise: true, gain: 0.1, delay: 0.03 },
+    { freq: 420, to: 260, dur: 0.12, type: 'sine', gain: 0.05 },
+  ],
+  drip: [
+    { freq: 1900, to: 800, dur: 0.07, type: 'sine', gain: 0.05 },
+    { freq: 1500, to: 900, dur: 0.05, type: 'sine', gain: 0.015, delay: 0.32 },
+  ],
 };
 
 /** A minor pentatonic, two octaves: calm but a little uneasy. */

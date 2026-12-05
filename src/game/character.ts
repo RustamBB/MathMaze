@@ -236,16 +236,23 @@ function roundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: num
 }
 
 /** A left or right boot print. */
-export function drawFootprint(ctx: CanvasRenderingContext2D, pos: Vec, angle: number, alpha: number): void {
+export function drawFootprint(ctx: CanvasRenderingContext2D, pos: Vec, angle: number, alpha: number, wet = 0): void {
   ctx.save();
   ctx.translate(pos.x, pos.y);
   ctx.rotate(angle);
-  ctx.fillStyle = `rgba(0,0,0,${alpha})`;
+  ctx.fillStyle = `rgba(0,0,0,${alpha * (1 + wet * 0.6)})`;
   ctx.beginPath();
   ctx.ellipse(1.2, 0, 3.4, 2.1, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.beginPath();
   ctx.ellipse(-3.2, 0, 1.7, 1.6, 0, 0, Math.PI * 2);
   ctx.fill();
+  if (wet > 0) {
+    // A thin film of water catches the light.
+    ctx.fillStyle = `rgba(170,200,240,${alpha * wet * 0.9})`;
+    ctx.beginPath();
+    ctx.ellipse(1.8, -0.6, 1.6, 0.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.restore();
 }

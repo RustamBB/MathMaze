@@ -3,6 +3,7 @@ import { Rng } from '../core/rng';
 import { generateMaze, inSubtree, subtreeSizes, treeChildren } from '../maze/generate';
 import { pairKey, type Maze } from '../maze/types';
 import type { LevelConfig } from './levels';
+import { placePuddles, type PuddleDef } from './puddles';
 import { drawGateNumbers } from './puzzles';
 
 export interface GateDef {
@@ -48,6 +49,7 @@ export interface WorldDef {
   gates: GateDef[];
   pickups: PickupDef[];
   torches: TorchDef[];
+  puddles: PuddleDef[];
   shadowSpawns: number[];
 }
 
@@ -193,6 +195,11 @@ export function buildWorld(config: LevelConfig, numberSeed: number): WorldDef {
     g.hue = GATE_HUES[i % GATE_HUES.length];
   });
 
+  // --- Water ---------------------------------------------------------------
+  // Placed from the layout seed, so puddles stay put between attempts.
+  const puddles = placePuddles(maze, new Rng(config.seed ^ 0x2c1b3c6d), new Set());
+  const wetCells = new Set(puddles.map((p) => p.cell));
+
   // --- Pickups -----------------------------------------------------------
   // Rewards go first into dead ends behind side gates, then any other dead end,
   // deepest first, so exploring a gated branch is usually worth it.
@@ -209,10 +216,12 @@ export function buildWorld(config: LevelConfig, numberSeed: number): WorldDef {
   const pickups: PickupDef[] = [];
   const take = (kind: PickupKind, count: number) => {
     for (let i = 0; i < count; i++) {
-      let cell = pool.find((c) => !used.has(c));
+      // Shrines stand on dry ground; batteries may lie in water.
+      const ok = (c: number) => !used.has(c) && (kind !== 'shrine' || !wetCells.has(c));
+      let cell = pool.find(ok);
       if (cell === undefined) {
         // Not enough dead ends: fall back to any free cell off the solution path.
-        const free = maze.layout.cells.map((c) => c.id).filter((c) => !used.has(c) && !onSolution.has(c));
+        const free = maze.layout.cells.map((c) => c.id).filter((c) => ok(c) && !onSolution.has(c));
         if (free.length === 0) return;
         cell = rng.pick(free);
       }
@@ -233,5 +242,5 @@ export function buildWorld(config: LevelConfig, numberSeed: number): WorldDef {
 
   const torches = placeTorches(maze, new Rng(config.seed ^ 0x7f4a7c15), config.tier);
 
-  return { config, maze, gates, pickups, torches, shadowSpawns };
+  return { config, maze, gates, pickups, torches, puddles, shadowSpawns };
 }

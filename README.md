@@ -28,6 +28,11 @@ Runs in the browser with no install. Works with a keyboard and mouse, or with to
   embers. Each torch casts its own wall-occluded pool of warm light. Torchlight
   is a safe zone that shadows will not enter, and lighting a dark torch (E)
   also lets you remember the rooms it reveals.
+- **Puddles and dust**: blobby water puddles gleam under the flashlight,
+  reflect nearby torch flames and ripple from ceiling drips. Stepping in one
+  splashes, leaves wet boot prints for a few steps, and the noise draws
+  shadows from much further away. Dust hangs in the air and only shows inside
+  light beams, swirling as the traveller walks through it.
 - **Daily challenge**: one maze and one set of numbers per date, the same for
   every player, with your best time saved.
 - **Ambient music**: a generated drone with echoing bell notes, no audio files.

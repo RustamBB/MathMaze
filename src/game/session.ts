@@ -16,6 +16,7 @@ import { CellLocator, SegmentIndex } from '../maze/spatial';
 import type { LevelConfig } from './levels';
 import { castRays, hasLineOfSight, lightFor, type LightState } from './lighting';
 import { exitPuzzle, gatePuzzle, shrinePuzzle, type Puzzle } from './puzzles';
+import { inPuddle, type PuddleDef } from './puddles';
 import { buildWorld, type GateDef, type PickupDef, type TorchDef, type WorldDef } from './world';
 
 export const PLAYER_RADIUS = 13;
@@ -41,6 +42,8 @@ export interface Player {
   walkPhase: number;
   /** Last direction of travel. */
   moveAngle: number;
+  /** 0..1: how wet the boots are after walking through water. */
+  wetness: number;
 }
 
 export interface Footprint {
@@ -48,6 +51,8 @@ export interface Footprint {
   angle: number;
   /** Session time when the print was made. */
   born: number;
+  /** 0..1: wet prints shine and last longer. */
+  wet: number;
 }
 
 /** How long footprints stay visible, in seconds. */
@@ -109,6 +114,7 @@ export type SessionEvent =
   | { type: 'toast'; key: MessageKey; vars?: Record<string, string | number>; tone?: 'good' | 'bad' | 'info' }
   | { type: 'puzzle'; active: ActivePuzzle }
   | { type: 'burst'; pos: Vec; hue: number; count?: number }
+  | { type: 'ripple'; pos: Vec; strength: number }
   | { type: 'complete' }
   | { type: 'gameover' };
 
@@ -160,6 +166,9 @@ export class Session {
   private interactPending = false;
   readonly events: SessionEvent[] = [];
   readonly footprints: Footprint[] = [];
+  readonly puddles: PuddleDef[];
+  /** Seconds left in which shadows can hear the traveller (after a splash). */
+  noiseTimer = 0;
 
   private readonly rng: Rng;
   private distField: Int32Array;
@@ -198,6 +207,7 @@ export class Session {
       hurtFlash: 99,
       walkPhase: 0,
       moveAngle: aim,
+      wetness: 0,
     };
     this.markVisited(maze.start);
 
@@ -205,6 +215,7 @@ export class Session {
     this.pickups = this.world.pickups.map((p) => ({ ...p, taken: false, attempts: SHRINE_ATTEMPTS }));
     for (const p of this.pickups) if (p.kind === 'shrine') this.shrineArmed.add(p.id);
 
+    this.puddles = this.world.puddles;
     this.torches = this.world.torches.map((t) => ({
       ...t,
       lightPoly: castRays(t.pos, 0, Math.PI * 2, TORCH_RADIUS, 96, this.wallIndex.around(t.pos, TORCH_RADIUS + 4)),
@@ -287,6 +298,7 @@ export class Session {
     this.updateCell();
     this.updateGates(dt, input);
     this.updateTorches(dt);
+    this.updateWater(dt);
     this.updatePickups();
     this.updateExit();
     this.updateShadows(dt);
@@ -323,13 +335,15 @@ export class Session {
       const side = Math.floor(p.walkPhase / Math.PI) % 2 === 0 ? 1 : -1;
       const nx = -Math.sin(p.moveAngle);
       const ny = Math.cos(p.moveAngle);
-      this.footprints.push({
-        pos: { x: p.pos.x + nx * side * 5 + dir.x * 6, y: p.pos.y + ny * side * 5 + dir.y * 6 },
-        angle: p.moveAngle,
-        born: this.time,
-      });
-      if (this.footprints.length > 160) this.footprints.shift();
-      this.emit({ type: 'sound', name: 'step' });
+      const foot = { x: p.pos.x + nx * side * 5 + dir.x * 6, y: p.pos.y + ny * side * 5 + dir.y * 6 };
+      if (this.puddleAt(foot) || this.puddleAt(p.pos)) {
+        this.splash(foot);
+      } else {
+        this.footprints.push({ pos: foot, angle: p.moveAngle, born: this.time, wet: p.wetness });
+        if (this.footprints.length > 160) this.footprints.shift();
+        p.wetness = Math.max(0, p.wetness - 0.14);
+        this.emit({ type: 'sound', name: 'step' });
+      }
     }
   }
 
@@ -526,6 +540,42 @@ export class Session {
   }
 
   // ---------------------------------------------------------------------
+  // Water
+  // ---------------------------------------------------------------------
+
+  puddleAt(pos: Vec): PuddleDef | null {
+    for (const pd of this.puddles) if (inPuddle(pos, pd)) return pd;
+    return null;
+  }
+
+  private splash(pos: Vec): void {
+    this.player.wetness = 1;
+    this.emit({ type: 'sound', name: 'splash' });
+    this.emit({ type: 'ripple', pos: { ...pos }, strength: 1 });
+    if (this.shadows.length > 0) {
+      this.noiseTimer = 3;
+      if (!this.tutorialFlags.has('splash')) {
+        this.tutorialFlags.add('splash');
+        this.emit({ type: 'toast', key: 'toast.splash', tone: 'bad' });
+      }
+    }
+  }
+
+  /** Drops falling from the ceiling into nearby puddles. */
+  private updateWater(dt: number): void {
+    this.noiseTimer = Math.max(0, this.noiseTimer - dt);
+    const p = this.player.pos;
+    for (const pd of this.puddles) {
+      const d = dist(p, pd.center);
+      if (d > 340 || !this.rng.chance(dt * 0.2)) continue;
+      const a = this.rng.range(0, Math.PI * 2);
+      const r = this.rng.range(0, pd.radius * 0.55);
+      this.emit({ type: 'ripple', pos: { x: pd.center.x + Math.cos(a) * r, y: pd.center.y + Math.sin(a) * r }, strength: 0.45 });
+      if (d < 230) this.emit({ type: 'sound', name: 'drip' });
+    }
+  }
+
+  // ---------------------------------------------------------------------
   // Torches
   // ---------------------------------------------------------------------
 
@@ -670,7 +720,8 @@ export class Session {
         s.exposure = Math.max(0, s.exposure - dt * 0.6);
       }
 
-      const huntRange = 7;
+      // A splash carries far: for a few seconds every shadow nearby comes running.
+      const huntRange = this.noiseTimer > 0 ? 14 : 7;
       const myDist = this.distField[s.cell];
       const hunting = !s.lit && myDist >= 0 && myDist <= huntRange;
       const target = s.next === p.cell || s.cell === p.cell ? p.pos : cells[s.next].center;
