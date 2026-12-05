@@ -11,7 +11,9 @@ export type SoundName =
   | 'win'
   | 'click'
   | 'toggle'
-  | 'shadow';
+  | 'shadow'
+  | 'ignite'
+  | 'crackle';
 
 interface Tone {
   freq: number;
@@ -20,6 +22,8 @@ interface Tone {
   type?: OscillatorType;
   gain?: number;
   delay?: number;
+  /** Filtered white noise instead of a tone; `freq` is the band centre. */
+  noise?: boolean;
 }
 
 const SOUNDS: Record<SoundName, Tone[]> = {
@@ -55,6 +59,12 @@ const SOUNDS: Record<SoundName, Tone[]> = {
   click: [{ freq: 600, dur: 0.04, type: 'square', gain: 0.04 }],
   toggle: [{ freq: 1200, to: 900, dur: 0.05, type: 'square', gain: 0.04 }],
   shadow: [{ freq: 70, to: 50, dur: 0.6, type: 'sine', gain: 0.12 }],
+  ignite: [
+    { freq: 900, dur: 0.12, noise: true, gain: 0.25 },
+    { freq: 500, dur: 0.6, noise: true, gain: 0.18, delay: 0.06 },
+    { freq: 120, to: 220, dur: 0.5, type: 'triangle', gain: 0.05, delay: 0.05 },
+  ],
+  crackle: [{ freq: 2600, dur: 0.03, noise: true, gain: 0.07 }],
 };
 
 /** A minor pentatonic, two octaves: calm but a little uneasy. */
@@ -71,6 +81,7 @@ export class Audio {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   private music: MusicGraph | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
   enabled = true;
   musicEnabled = true;
 
@@ -199,9 +210,39 @@ export class Audio {
     for (const tone of SOUNDS[name]) this.tone(tone, now);
   }
 
+  private noiseSource(): AudioBufferSourceNode {
+    const ctx = this.ctx!;
+    if (!this.noiseBuffer) {
+      this.noiseBuffer = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+      const data = this.noiseBuffer.getChannelData(0);
+      for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    return src;
+  }
+
   private tone(t: Tone, now: number): void {
     const ctx = this.ctx!;
     const start = now + (t.delay ?? 0);
+    if (t.noise) {
+      const src = this.noiseSource();
+      const band = ctx.createBiquadFilter();
+      band.type = 'bandpass';
+      band.frequency.value = t.freq;
+      band.Q.value = 0.8;
+      const g = ctx.createGain();
+      const peak = t.gain ?? 0.1;
+      g.gain.setValueAtTime(0.0001, start);
+      g.gain.exponentialRampToValueAtTime(peak, start + Math.min(0.01, t.dur / 4));
+      g.gain.exponentialRampToValueAtTime(0.0001, start + t.dur);
+      src.connect(band);
+      band.connect(g);
+      g.connect(this.master!);
+      src.start(start, Math.random() * 0.5);
+      src.stop(start + t.dur + 0.05);
+      return;
+    }
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = t.type ?? 'sine';

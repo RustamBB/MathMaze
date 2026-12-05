@@ -1,4 +1,4 @@
-import { segmentMidpoint, type Segment, type Vec } from '../core/geometry';
+import { dist, segmentMidpoint, type Segment, type Vec } from '../core/geometry';
 import { Rng } from '../core/rng';
 import { generateMaze, inSubtree, subtreeSizes, treeChildren } from '../maze/generate';
 import { pairKey, type Maze } from '../maze/types';
@@ -28,12 +28,90 @@ export interface PickupDef {
   pos: Vec;
 }
 
+/** A torch fixed to a wall, lighting the cell it faces. */
+export interface TorchDef {
+  id: number;
+  cell: number;
+  /** Where the bracket meets the wall. */
+  mount: Vec;
+  /** Where the flame burns, a little way out from the wall. */
+  pos: Vec;
+  /** Direction from the wall into the cell, radians. */
+  angle: number;
+  /** Burning when the level starts; unlit torches can be lit by the player. */
+  lit: boolean;
+}
+
 export interface WorldDef {
   config: LevelConfig;
   maze: Maze;
   gates: GateDef[];
   pickups: PickupDef[];
+  torches: TorchDef[];
   shadowSpawns: number[];
+}
+
+/** Fraction of torches already burning when a level starts, by tier. */
+export function torchLitFraction(tier: number): number {
+  return tier <= 2 ? 0.6 : tier === 3 ? 0.45 : 0.3;
+}
+
+/** Picks one wall of `cell` long enough to hold a torch and returns its mounting. */
+function torchMount(maze: Maze, cell: number, rng: Rng): { mount: Vec; pos: Vec; angle: number } | null {
+  const center = maze.layout.cells[cell].center;
+  const options = maze.cellWalls[cell]
+    .map((i) => maze.walls[i])
+    .filter((w) => Math.hypot(w.b.x - w.a.x, w.b.y - w.a.y) >= 26);
+  if (options.length === 0) return null;
+  const wall = rng.pick(options);
+  const mount = segmentMidpoint(wall);
+  const dx = wall.b.x - wall.a.x;
+  const dy = wall.b.y - wall.a.y;
+  const l = Math.hypot(dx, dy);
+  let nx = -dy / l;
+  let ny = dx / l;
+  if (nx * (center.x - mount.x) + ny * (center.y - mount.y) < 0) {
+    nx = -nx;
+    ny = -ny;
+  }
+  return { mount, pos: { x: mount.x + nx * 9, y: mount.y + ny * 9 }, angle: Math.atan2(ny, nx) };
+}
+
+/**
+ * Spreads torches across the maze with farthest-point sampling, starting at
+ * the entrance so the first room is always lit.
+ */
+function placeTorches(maze: Maze, rng: Rng, tier: number): TorchDef[] {
+  const cells = maze.layout.cells;
+  const count = Math.max(3, Math.min(16, Math.round(cells.length / 13)));
+  const candidates = rng.shuffle(cells.map((c) => c.id).filter((c) => c !== maze.exit));
+  const chosen: number[] = [];
+  if (candidates.includes(maze.start)) chosen.push(maze.start);
+  while (chosen.length < count) {
+    let best = -1;
+    let bestDist = -1;
+    for (const c of candidates) {
+      if (chosen.includes(c)) continue;
+      let d = Infinity;
+      for (const o of chosen) d = Math.min(d, dist(cells[c].center, cells[o].center));
+      if (d > bestDist) {
+        bestDist = d;
+        best = c;
+      }
+    }
+    if (best < 0 || (chosen.length > 0 && bestDist < 2.5 * 64)) break;
+    chosen.push(best);
+  }
+
+  const litFraction = torchLitFraction(tier);
+  const torches: TorchDef[] = [];
+  for (const cell of chosen) {
+    const m = torchMount(maze, cell, rng);
+    if (!m) continue;
+    const lit = cell === maze.start || rng.chance(litFraction);
+    torches.push({ id: torches.length, cell, ...m, lit });
+  }
+  return torches;
 }
 
 const GATE_HUES = [42, 190, 320, 120, 270, 0, 160, 220];
@@ -153,5 +231,7 @@ export function buildWorld(config: LevelConfig, numberSeed: number): WorldDef {
   rng.shuffle(far);
   const shadowSpawns = far.slice(0, config.shadows);
 
-  return { config, maze, gates, pickups, shadowSpawns };
+  const torches = placeTorches(maze, new Rng(config.seed ^ 0x7f4a7c15), config.tier);
+
+  return { config, maze, gates, pickups, torches, shadowSpawns };
 }

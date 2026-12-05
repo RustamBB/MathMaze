@@ -24,6 +24,10 @@ Runs in the browser with no install. Works with a keyboard and mouse, or with to
   flashlight. The legs follow a walk cycle driven by the distance actually
   covered (so the traveller back-pedals when moving away from where they aim),
   the arms swing, and boot prints fade on the floor behind them.
+- **Wall torches**: iron brackets with layered, flickering flames and drifting
+  embers. Each torch casts its own wall-occluded pool of warm light. Torchlight
+  is a safe zone that shadows will not enter, and lighting a dark torch (E)
+  also lets you remember the rooms it reveals.
 - **Daily challenge**: one maze and one set of numbers per date, the same for
   every player, with your best time saved.
 - **Ambient music**: a generated drone with echoing bell notes, no audio files.

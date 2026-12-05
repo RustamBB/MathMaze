@@ -504,7 +504,9 @@ export class Ui {
       j.innerHTML = '';
       j.classList.add('hidden');
     }
-    this.hud.querySelector('.hud-interact')!.classList.toggle('hidden', !s.interactTarget);
+    const interact = this.hud.querySelector('.hud-interact')!;
+    interact.classList.toggle('hidden', !s.interactTarget);
+    interact.textContent = t(s.interactTarget?.kind === 'torch' ? 'hud.torch' : 'hud.interact');
   }
 
   toast(text: string, tone: 'good' | 'bad' | 'info' = 'info'): void {

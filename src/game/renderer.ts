@@ -3,7 +3,8 @@ import { CELL } from '../maze/shapes';
 import type { ShapeKind } from '../maze/types';
 import { drawFootprint, drawTraveller } from './character';
 import { castRays } from './lighting';
-import { FOOTPRINT_LIFE, type GateState, type Session } from './session';
+import { FOOTPRINT_LIFE, TORCH_RADIUS, type GateState, type Session } from './session';
+import { drawTorch, flameSway, torchFlicker } from './torch';
 
 interface Theme {
   bg: string;
@@ -175,6 +176,22 @@ export class Renderer {
     this.camera.x += (tx - this.camera.x) * k;
     this.camera.y += (ty - this.camera.y) * k;
 
+    // Embers drifting up from burning torches.
+    for (const t of s.torches) {
+      if (!t.lit || !this.inView(t.pos, 40) || Math.random() > dt * 4) continue;
+      const ang = t.angle + (Math.random() - 0.5) * 1.6;
+      const speed = 8 + Math.random() * 18;
+      const life = 0.6 + Math.random() * 0.9;
+      this.particles.push({
+        pos: { x: t.pos.x + Math.cos(t.angle) * 2, y: t.pos.y + Math.sin(t.angle) * 2 },
+        vel: { x: Math.cos(ang) * speed, y: Math.sin(ang) * speed },
+        life,
+        maxLife: life,
+        hue: 20 + Math.random() * 25,
+        size: 0.6 + Math.random() * 0.9,
+      });
+    }
+
     for (const pt of this.particles) {
       pt.life -= dt;
       pt.pos.x += pt.vel.x * dt;
@@ -199,6 +216,7 @@ export class Renderer {
     this.drawExit(ctx, s, false);
     this.drawPickups(ctx, s);
     this.drawWalls(ctx);
+    this.drawTorches(ctx, s, false);
     this.drawGates(ctx, s);
     this.drawShadows(ctx, s);
 
@@ -207,9 +225,11 @@ export class Renderer {
     ctx.drawImage(this.dark, 0, 0);
     this.worldTransform(ctx);
     this.drawWarmTint(ctx, s);
+    this.drawTorchTint(ctx, s);
 
     // Things that are visible even in the dark.
     this.drawRemembered(ctx, s);
+    this.drawTorches(ctx, s, true);
     this.drawGateGlows(ctx, s);
     if (s.exitSeen) this.drawExit(ctx, s, true);
     this.drawShadowEyes(ctx, s);
@@ -443,6 +463,21 @@ export class Renderer {
       ]);
     }
 
+    // Wall torches: occluded, flickering pools of light.
+    for (const t of s.torches) {
+      if (!t.lit || !this.inView(t.pos, TORCH_RADIUS)) continue;
+      const f = torchFlicker(s.time, t.seed);
+      const flare = t.litAge < 0.6 ? 1 + (1 - t.litAge / 0.6) * 0.35 : 1;
+      const sway = flameSway(s.time, t.seed);
+      const centre = { x: t.pos.x + sway.x * 1.5, y: t.pos.y + sway.y * 1.5 };
+      fillPolygonGradient(d, t.lightPoly, centre, TORCH_RADIUS * (0.92 + 0.08 * f) * flare, [
+        [0, Math.min(1, 0.95 * f)],
+        [0.4, 0.75 * f],
+        [0.75, 0.3 * f],
+        [1, 0],
+      ]);
+    }
+
     // Static light sources.
     const pulse = 0.85 + Math.sin(s.time * 2) * 0.15;
     if (this.exitGlow && s.exitSeen) {
@@ -487,6 +522,41 @@ export class Renderer {
     this.conePoly.forEach((v, i) => (i === 0 ? ctx.moveTo(v.x, v.y) : ctx.lineTo(v.x, v.y)));
     ctx.closePath();
     ctx.fill();
+    ctx.restore();
+  }
+
+  /** Is a world point within `margin` of the visible screen area? */
+  private inView(p: Vec, margin: number): boolean {
+    const hw = this.width / 2 / this.zoom + margin;
+    const hh = this.height / 2 / this.zoom + margin;
+    return Math.abs(p.x - this.camera.x) < hw && Math.abs(p.y - this.camera.y) < hh;
+  }
+
+  /** Unlit torches only show up under the flashlight; burning ones are always visible. */
+  private drawTorches(ctx: CanvasRenderingContext2D, s: Session, lit: boolean): void {
+    for (const t of s.torches) {
+      if (t.lit !== lit || !this.inView(t.pos, 30)) continue;
+      drawTorch(ctx, t, s.time);
+    }
+  }
+
+  /** Warm orange colour added on top of the torch light pools. */
+  private drawTorchTint(ctx: CanvasRenderingContext2D, s: Session): void {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const t of s.torches) {
+      if (!t.lit || !this.inView(t.pos, TORCH_RADIUS)) continue;
+      const f = torchFlicker(s.time, t.seed);
+      const grad = ctx.createRadialGradient(t.pos.x, t.pos.y, 0, t.pos.x, t.pos.y, TORCH_RADIUS);
+      grad.addColorStop(0, `rgba(255,140,50,${0.24 * f})`);
+      grad.addColorStop(0.5, `rgba(255,110,40,${0.09 * f})`);
+      grad.addColorStop(1, 'rgba(255,100,30,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      t.lightPoly.forEach((v, i) => (i === 0 ? ctx.moveTo(v.x, v.y) : ctx.lineTo(v.x, v.y)));
+      ctx.closePath();
+      ctx.fill();
+    }
     ctx.restore();
   }
 

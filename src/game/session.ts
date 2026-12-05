@@ -5,6 +5,7 @@ import {
   closestPointOnSegment,
   dist,
   distToSegment,
+  pointInPolygon,
   type Segment,
   type Vec,
 } from '../core/geometry';
@@ -13,9 +14,9 @@ import { Rng } from '../core/rng';
 import { bfs } from '../maze/generate';
 import { CellLocator, SegmentIndex } from '../maze/spatial';
 import type { LevelConfig } from './levels';
-import { hasLineOfSight, lightFor, type LightState } from './lighting';
+import { castRays, hasLineOfSight, lightFor, type LightState } from './lighting';
 import { exitPuzzle, gatePuzzle, shrinePuzzle, type Puzzle } from './puzzles';
-import { buildWorld, type GateDef, type PickupDef, type WorldDef } from './world';
+import { buildWorld, type GateDef, type PickupDef, type TorchDef, type WorldDef } from './world';
 
 export const PLAYER_RADIUS = 13;
 const PLAYER_SPEED = 150;
@@ -83,6 +84,19 @@ export interface Shadow {
 }
 
 export type PuzzleSource = { kind: 'gate'; gateId: number } | { kind: 'exit' } | { kind: 'shrine'; pickupId: number };
+export type InteractTarget = PuzzleSource | { kind: 'torch'; torchId: number };
+
+/** Reach of a torch's light, world units. */
+export const TORCH_RADIUS = 175;
+
+export interface TorchState extends TorchDef {
+  /** Occluded outline of the area this torch lights. */
+  lightPoly: Vec[];
+  /** Random offset so torches do not flicker in step. */
+  seed: number;
+  /** Seconds since it was lit by the player (for the flare-up). */
+  litAge: number;
+}
 
 export interface ActivePuzzle {
   puzzle: Puzzle;
@@ -137,8 +151,13 @@ export class Session {
   exitSeen = false;
   finished = false;
   time = 0;
-  /** Gate the player is standing at from the locked side, for HUD hints. */
-  interactTarget: PuzzleSource | null = null;
+  /** What pressing E would act on right now, for HUD hints. */
+  interactTarget: InteractTarget | null = null;
+  readonly torches: TorchState[];
+  /** Cells whose centre lies in a burning torch's light; shadows will not enter them. */
+  safeCells: Uint8Array;
+  /** Interact pressed this frame and not yet used by anything. */
+  private interactPending = false;
   readonly events: SessionEvent[] = [];
   readonly footprints: Footprint[] = [];
 
@@ -186,8 +205,20 @@ export class Session {
     this.pickups = this.world.pickups.map((p) => ({ ...p, taken: false, attempts: SHRINE_ATTEMPTS }));
     for (const p of this.pickups) if (p.kind === 'shrine') this.shrineArmed.add(p.id);
 
+    this.torches = this.world.torches.map((t) => ({
+      ...t,
+      lightPoly: castRays(t.pos, 0, Math.PI * 2, TORCH_RADIUS, 96, this.wallIndex.around(t.pos, TORCH_RADIUS + 4)),
+      seed: this.rng.range(0, 100),
+      litAge: 99,
+    }));
+    this.safeCells = new Uint8Array(maze.layout.cells.length);
+    this.updateSafeCells();
+    for (const t of this.torches) if (t.lit) this.revealAround(t);
+
     this.distField = bfs(maze.links, maze.start).dist;
-    this.world.shadowSpawns.forEach((cell, id) => {
+    this.world.shadowSpawns.forEach((spawn, id) => {
+      // Never start a shadow inside torchlight.
+      const cell = this.safeCells[spawn] ? this.farCellForShadow() : spawn;
       this.shadows.push({
         id,
         pos: { ...maze.layout.cells[cell].center },
@@ -249,13 +280,15 @@ export class Session {
       this.emit({ type: 'sound', name: 'toggle' });
     }
 
+    this.interactPending = input.interact;
     this.movePlayer(dt, input);
     this.updateAim(dt, input);
     this.drainBattery(dt);
     this.updateCell();
     this.updateGates(dt, input);
-    this.updatePickups(input);
-    this.updateExit(input);
+    this.updateTorches(dt);
+    this.updatePickups();
+    this.updateExit();
     this.updateShadows(dt);
     this.updateSight(dt);
   }
@@ -430,14 +463,15 @@ export class Session {
     else this.bumpTimer = 0;
 
     const target = this.interactTarget;
-    if (target && target.kind === 'gate' && (input.interact || (this.bumpTimer > 0.35 && this.puzzleCooldown <= 0))) {
+    if (target && target.kind === 'gate' && (this.interactPending || (this.bumpTimer > 0.35 && this.puzzleCooldown <= 0))) {
+      this.interactPending = false;
       this.bumpTimer = 0;
       const g = this.gates[target.gateId];
       this.openPuzzle({ puzzle: gatePuzzle(g.number, this.config.tier, this.rng), source: target, hint: null });
     }
   }
 
-  private updatePickups(input: FrameInput): void {
+  private updatePickups(): void {
     const p = this.player;
     for (const pk of this.pickups) {
       if (pk.taken) continue;
@@ -456,7 +490,8 @@ export class Session {
       // Shrine: opens its puzzle when stepped on, or on E while standing on it.
       if (d < 34) {
         if (!this.interactTarget) this.interactTarget = { kind: 'shrine', pickupId: pk.id };
-        if ((this.shrineArmed.has(pk.id) && this.puzzleCooldown <= 0) || input.interact) {
+        if ((this.shrineArmed.has(pk.id) && this.puzzleCooldown <= 0) || this.interactPending) {
+          this.interactPending = false;
           this.shrineArmed.delete(pk.id);
           this.openPuzzle({ puzzle: shrinePuzzle(this.config.tier, this.rng), source: { kind: 'shrine', pickupId: pk.id }, hint: null });
         }
@@ -466,14 +501,15 @@ export class Session {
     }
   }
 
-  private updateExit(input: FrameInput): void {
+  private updateExit(): void {
     const p = this.player;
     const exitCell = this.maze.layout.cells[this.maze.exit];
     if (p.cell !== this.maze.exit) return;
     const d = dist(p.pos, exitCell.center);
     if (d > 30) return;
     if (!this.interactTarget) this.interactTarget = { kind: 'exit' };
-    if ((this.exitArmed && this.puzzleCooldown <= 0) || input.interact) {
+    if ((this.exitArmed && this.puzzleCooldown <= 0) || this.interactPending) {
+      this.interactPending = false;
       this.exitArmed = false;
       const numbers = this.pathNumbers;
       if (numbers.length === 0) {
@@ -487,6 +523,64 @@ export class Session {
   private openPuzzle(active: ActivePuzzle): void {
     this.emit({ type: 'sound', name: 'click' });
     this.emit({ type: 'puzzle', active });
+  }
+
+  // ---------------------------------------------------------------------
+  // Torches
+  // ---------------------------------------------------------------------
+
+  private updateTorches(dt: number): void {
+    const p = this.player;
+    for (const t of this.torches) {
+      t.litAge += dt;
+      if (t.lit) {
+        // The occasional crackle when standing near a fire.
+        if (dist(p.pos, t.pos) < 150 && this.rng.chance(dt * 2.5)) this.emit({ type: 'sound', name: 'crackle' });
+        continue;
+      }
+      if (dist(p.pos, t.pos) > 38) continue;
+      if (!this.interactTarget) this.interactTarget = { kind: 'torch', torchId: t.id };
+      if (this.interactPending && this.interactTarget.kind === 'torch' && this.interactTarget.torchId === t.id) {
+        this.interactPending = false;
+        this.lightTorch(t);
+      }
+    }
+  }
+
+  lightTorch(t: TorchState): void {
+    if (t.lit) return;
+    t.lit = true;
+    t.litAge = 0;
+    this.updateSafeCells();
+    this.revealAround(t);
+    this.emit({ type: 'sound', name: 'ignite' });
+    this.emit({ type: 'burst', pos: t.pos, hue: 30, count: 24 });
+    if (!this.tutorialFlags.has('torch')) {
+      this.tutorialFlags.add('torch');
+      this.emit({ type: 'toast', key: 'toast.torchLit', tone: 'good' });
+    }
+  }
+
+  /** Is `q` inside a burning torch's light, within `reach` of its radius? */
+  inTorchLight(q: Vec, reach = 1): boolean {
+    for (const t of this.torches) {
+      if (!t.lit) continue;
+      if (dist(q, t.pos) > TORCH_RADIUS * reach) continue;
+      if (pointInPolygon(q, t.lightPoly)) return true;
+    }
+    return false;
+  }
+
+  private updateSafeCells(): void {
+    const cells = this.maze.layout.cells;
+    for (let i = 0; i < cells.length; i++) this.safeCells[i] = this.inTorchLight(cells[i].center, 0.8) ? 1 : 0;
+  }
+
+  /** A burning torch lets the traveller remember the rooms it lights. */
+  private revealAround(t: TorchState): void {
+    for (const c of this.maze.layout.cells) {
+      if (dist(c.center, t.pos) < TORCH_RADIUS * 0.85 && pointInPolygon(c.center, t.lightPoly)) this.markVisited(c.id);
+    }
   }
 
   // ---------------------------------------------------------------------
@@ -533,7 +627,7 @@ export class Session {
   private farCellForShadow(): number {
     const candidates: number[] = [];
     this.distField.forEach((d, i) => {
-      if (d >= 9 && i !== this.maze.exit) candidates.push(i);
+      if (d >= 9 && i !== this.maze.exit && !this.safeCells[i]) candidates.push(i);
     });
     if (candidates.length === 0) {
       let best = 0;
@@ -563,7 +657,7 @@ export class Session {
         continue;
       }
 
-      s.lit = this.isLit(s.pos, 12);
+      s.lit = this.isLit(s.pos, 12) || this.inTorchLight(s.pos, 0.8);
       if (s.lit) {
         s.exposure += dt;
         if (s.exposure > 1.4) {
@@ -609,14 +703,18 @@ export class Session {
   private chooseShadowStep(s: Shadow, hunting: boolean): number {
     const links = this.maze.links[s.cell];
     if (links.length === 0) return s.cell;
+    // Torch light is a wall to shadows: they never step into a lit cell.
+    const dark = links.filter((n) => !this.safeCells[n]);
     if (s.lit) {
-      // Flee: go to the neighbor farthest from the player.
-      return links.reduce((best, n) => (this.distField[n] > this.distField[best] ? n : best), links[0]);
+      // Flee: go to the darkest-side neighbor farthest from the player.
+      const pool = dark.length > 0 ? dark : links;
+      return pool.reduce((best, n) => (this.distField[n] > this.distField[best] ? n : best), pool[0]);
     }
+    if (dark.length === 0) return s.prev >= 0 && !this.safeCells[s.prev] ? s.prev : s.cell;
     if (hunting) {
-      return links.reduce((best, n) => (this.distField[n] < this.distField[best] ? n : best), links[0]);
+      return dark.reduce((best, n) => (this.distField[n] < this.distField[best] ? n : best), dark[0]);
     }
-    const options = links.length > 1 ? links.filter((n) => n !== s.prev) : links;
+    const options = dark.length > 1 ? dark.filter((n) => n !== s.prev) : dark;
     return this.rng.pick(options);
   }
 
