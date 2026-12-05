@@ -724,3 +724,31 @@ h3 {
   background: #e8a291;
   clip-path: polygon(50% 0, 100% 38%, 100% 100%, 0 100%, 0 38%);
 }
+
+/* Multi-floor mazes: a small badge in the HUD and stacked bars on level tiles. */
+.hud-level .floor-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 9px;
+  background: rgba(120, 170, 255, 0.16);
+  border: 1px solid rgba(120, 170, 255, 0.4);
+  color: #bcd4ff;
+  font-size: 12px;
+}
+
+.level-tile .floors {
+  position: absolute;
+  top: 4px;
+  left: 7px;
+  font-size: 10px;
+  letter-spacing: -2px;
+  color: #9fbfff;
+  opacity: 0.85;
+}
+
+@media (max-width: 640px) {
+  .hud-level span.floor-badge {
+    display: inline-block;
+  }
+}

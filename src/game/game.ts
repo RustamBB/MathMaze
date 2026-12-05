@@ -14,7 +14,7 @@ import {
 } from '../core/storage';
 import { Ui } from '../ui/ui';
 import { Input } from './input';
-import { dailyConfig, dateKey, hashString, levelConfig, type LevelConfig } from './levels';
+import { dailyConfig, dateKey, hashString, levelConfig, sizedShape, type LevelConfig } from './levels';
 import { Renderer } from './renderer';
 import { Session, type ActivePuzzle, type SessionEvent } from './session';
 
@@ -135,7 +135,7 @@ export class Game {
     this.ui.clearToasts();
     // A slowly turning light in a round maze behind the menu.
     if (!this.backdrop) {
-      const cfg: LevelConfig = { ...levelConfig(9), shadows: 2, number: 0 };
+      const cfg: LevelConfig = { ...levelConfig(9), shape: sizedShape('square', 11, 'circle'), shadows: 2, number: 0 };
       this.backdrop = new Session(cfg, 7);
     }
     const centre = this.backdrop.maze.layout.cells[0].center;
@@ -208,6 +208,9 @@ export class Game {
         break;
       case 'ripple':
         this.renderer.ripple(e.pos, e.strength);
+        break;
+      case 'floor':
+        this.renderer.changeFloor();
         break;
       case 'puzzle':
         if (this.state !== 'playing') break;

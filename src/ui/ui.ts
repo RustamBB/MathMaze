@@ -201,6 +201,7 @@ export class Ui {
         <span class="num">${n}</span>
         <span class="shape shape-${cfg.shape.kind}" title="${esc(t(`shape.${cfg.shape.kind}` as MessageKey))}"></span>
         <span class="stars">${locked ? '🔒' : starsHtml(stars)}</span>
+        ${(cfg.shape.floors ?? 1) > 1 ? `<span class="floors" title="${esc(t('level.floors', { n: cfg.shape.floors ?? 1 }))}">${'▤'.repeat(cfg.shape.floors ?? 1)}</span>` : ''}
         ${n > CAMPAIGN_LENGTH ? `<span class="tag">${esc(t('levels.endless'))}</span>` : ''}
       </button>`;
     }
@@ -474,13 +475,15 @@ export class Ui {
     const p = s.player;
     const battery = Math.ceil(p.battery);
     const journal = showJournal ? s.journal.map((id) => `${id}:${s.gates[id].number}`).join(',') : '';
-    const key = [s.config.number, p.hearts, battery, p.lightOn, journal, s.interactTarget?.kind ?? ''].join('|');
+    const it = s.interactTarget;
+    const key = [s.config.number, p.hearts, battery, p.lightOn, journal, it?.kind ?? '', it?.kind === 'stairs' ? it.up : '', s.floor].join('|');
     if (key === this.hudCache) return;
     this.hudCache = key;
 
     const shape = t(`shape.${s.maze.shape.kind}` as MessageKey);
     const label = s.config.daily ? t('hud.daily', { d: s.config.daily }) : t('hud.level', { n: s.config.number });
-    this.hud.querySelector('.hud-level')!.innerHTML = `<b>${esc(label)}</b> <span>${esc(shape)}</span>`;
+    const floor = s.floors > 1 ? ` <span class="floor-badge">${esc(t('hud.floor', { n: s.floor + 1, total: s.floors }))}</span>` : '';
+    this.hud.querySelector('.hud-level')!.innerHTML = `<b>${esc(label)}</b> <span>${esc(shape)}</span>${floor}`;
     let hearts = '';
     for (let i = 0; i < 3; i++) hearts += `<span class="heart ${i < p.hearts ? 'on' : ''}">♥</span>`;
     this.hud.querySelector('.hud-hearts')!.innerHTML = hearts;
@@ -505,8 +508,8 @@ export class Ui {
       j.classList.add('hidden');
     }
     const interact = this.hud.querySelector('.hud-interact')!;
-    interact.classList.toggle('hidden', !s.interactTarget);
-    interact.textContent = t(s.interactTarget?.kind === 'torch' ? 'hud.torch' : 'hud.interact');
+    interact.classList.toggle('hidden', !it);
+    interact.textContent = t(it?.kind === 'torch' ? 'hud.torch' : it?.kind === 'stairs' ? (it.up ? 'hud.up' : 'hud.down') : 'hud.interact');
   }
 
   toast(text: string, tone: 'good' | 'bad' | 'info' = 'info'): void {

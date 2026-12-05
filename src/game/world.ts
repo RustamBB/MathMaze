@@ -1,5 +1,6 @@
 import { dist, segmentMidpoint, type Segment, type Vec } from '../core/geometry';
 import { Rng } from '../core/rng';
+import { isStairLink } from '../maze/floors';
 import { generateMaze, inSubtree, subtreeSizes, treeChildren } from '../maze/generate';
 import { pairKey, type Maze } from '../maze/types';
 import type { LevelConfig } from './levels';
@@ -125,8 +126,12 @@ function deadEnds(maze: Maze): number[] {
     .filter((i) => i >= 0);
 }
 
-/** Picks path edges spread evenly between start and exit, away from both ends. */
-function choosePathGateEdges(solution: number[], count: number): number[] {
+/**
+ * Picks path edges spread evenly between start and exit, away from both ends.
+ * `blocked(idx)` rules out edges that cannot hold a gate (staircases); a pick
+ * that lands on one moves to the nearest free edge.
+ */
+export function choosePathGateEdges(solution: number[], count: number, blocked: (idx: number) => boolean = () => false): number[] {
   const edges = solution.length - 1;
   if (edges < 4 || count <= 0) return [];
   const lo = 2;
@@ -135,10 +140,16 @@ function choosePathGateEdges(solution: number[], count: number): number[] {
   const n = Math.min(count, Math.max(1, Math.floor(usable / 3)));
   const picks: number[] = [];
   for (let i = 0; i < n; i++) {
-    const idx = lo + Math.floor(((i + 0.5) * usable) / n);
-    if (!picks.includes(idx)) picks.push(idx);
+    const ideal = lo + Math.floor(((i + 0.5) * usable) / n);
+    for (let off = 0; off <= usable; off++) {
+      const idx = [ideal + off, ideal - off].find((k) => k >= lo && k <= hi && !blocked(k) && !picks.includes(k));
+      if (idx !== undefined) {
+        picks.push(idx);
+        break;
+      }
+    }
   }
-  return picks;
+  return picks.sort((a, b) => a - b);
 }
 
 export function buildWorld(config: LevelConfig, numberSeed: number): WorldDef {
@@ -154,7 +165,9 @@ export function buildWorld(config: LevelConfig, numberSeed: number): WorldDef {
 
   // --- Gates -------------------------------------------------------------
   const gateEdges: { from: number; to: number; onPath: boolean }[] = [];
-  for (const idx of choosePathGateEdges(maze.solution, config.pathGates)) {
+  const stairCells = new Set((maze.layout.stairs ?? []).flatMap((s) => [s.lower, s.upper]));
+  const onStair = (idx: number) => isStairLink(maze.layout, maze.solution[idx], maze.solution[idx + 1]);
+  for (const idx of choosePathGateEdges(maze.solution, config.pathGates, onStair)) {
     gateEdges.push({ from: maze.solution[idx], to: maze.solution[idx + 1], onPath: true });
   }
 
@@ -197,7 +210,7 @@ export function buildWorld(config: LevelConfig, numberSeed: number): WorldDef {
 
   // --- Water ---------------------------------------------------------------
   // Placed from the layout seed, so puddles stay put between attempts.
-  const puddles = placePuddles(maze, new Rng(config.seed ^ 0x2c1b3c6d), new Set());
+  const puddles = placePuddles(maze, new Rng(config.seed ^ 0x2c1b3c6d), stairCells);
   const wetCells = new Set(puddles.map((p) => p.cell));
 
   // --- Pickups -----------------------------------------------------------
@@ -212,7 +225,7 @@ export function buildWorld(config: LevelConfig, numberSeed: number): WorldDef {
   otherEnds.sort((a, b) => maze.depth[b] - maze.depth[a]);
 
   const pool = [...gatedEnds, ...otherEnds];
-  const used = new Set<number>([maze.start, maze.exit]);
+  const used = new Set<number>([maze.start, maze.exit, ...stairCells]);
   const pickups: PickupDef[] = [];
   const take = (kind: PickupKind, count: number) => {
     for (let i = 0; i < count; i++) {

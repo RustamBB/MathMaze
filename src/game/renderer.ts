@@ -6,6 +6,8 @@ import { castRays } from './lighting';
 import { FOOTPRINT_LIFE, TORCH_RADIUS, type GateState, type Session } from './session';
 import { drawTorch, flameSway, torchFlicker } from './torch';
 import { DustField } from './dust';
+import { roomInradius } from '../maze/floors';
+import { drawStairMemory, drawStairwell } from './stairs';
 import type { PuddleDef } from './puddles';
 
 interface Theme {
@@ -117,6 +119,10 @@ export class Renderer {
   private ripples: { pos: Vec; born: number; strength: number }[] = [];
   /** Occluded flashlight polygon from the latest darkness pass. */
   private conePoly: Vec[] = [];
+  /** Staircases to draw: room centre, half size, and whether they go up. */
+  private stairs: { cell: number; center: Vec; half: number; up: boolean; glow: StaticGlow | null }[] = [];
+  /** 1 right after changing floors, fading to 0. */
+  private floorFade = 0;
 
   constructor(readonly canvas: HTMLCanvasElement) {
     const ctx = canvas.getContext('2d');
@@ -173,6 +179,30 @@ export class Renderer {
     for (const p of session.pickups) {
       if (p.kind === 'shrine') this.shrineGlows.set(p.id, staticGlow(p.pos, 70));
     }
+    this.floorFade = 0;
+    this.stairs = [];
+    for (const st of session.maze.layout.stairs ?? []) {
+      for (const [cell, up] of [
+        [st.lower, true],
+        [st.upper, false],
+      ] as const) {
+        const c = cells[cell];
+        const half = Math.min(26, roomInradius(c) * 0.68);
+        // Light from the floor above falls down the stairs and can be seen from afar.
+        this.stairs.push({ cell, center: c.center, half, up, glow: up ? staticGlow(c.center, 95) : null });
+      }
+    }
+  }
+
+  /** Called when the traveller takes the stairs: jump the camera and fade in. */
+  changeFloor(): void {
+    const s = this.session;
+    if (!s) return;
+    this.camera = { ...s.player.pos };
+    this.floorFade = 1;
+    this.ripples = [];
+    this.particles = [];
+    this.dust.reset(s.player.pos);
   }
 
   screenToWorld(p: Vec): Vec {
@@ -217,6 +247,7 @@ export class Renderer {
 
     this.dust.update(dt, this.camera, s.time, p.moving ? p.pos : null);
     this.ripples = this.ripples.filter((r) => s.time - r.born < 1.8);
+    this.floorFade = Math.max(0, this.floorFade - dt / 0.75);
 
     // Embers drifting up from burning torches.
     for (const t of s.torches) {
@@ -255,6 +286,7 @@ export class Renderer {
     this.worldTransform(ctx);
     this.drawFloor(ctx);
     this.drawPuddles(ctx, s);
+    this.drawStairs(ctx, s);
     this.drawFootprints(ctx, s);
     this.drawExit(ctx, s, false);
     this.drawPickups(ctx, s);
@@ -274,6 +306,7 @@ export class Renderer {
 
     // Things that are visible even in the dark.
     this.drawRemembered(ctx, s);
+    for (const st of this.stairs) if (s.visited[st.cell] && this.inView(st.center, 40)) drawStairMemory(ctx, st.center, st.half, st.up);
     this.drawTorches(ctx, s, true);
     this.drawGateGlows(ctx, s);
     if (s.exitSeen) this.drawExit(ctx, s, true);
@@ -528,6 +561,14 @@ export class Renderer {
     if (this.exitGlow && s.exitSeen) {
       fillPolygonGradient(d, this.exitGlow.poly, this.exitGlow.center, this.exitGlow.radius, [
         [0, 0.7 * pulse],
+        [1, 0],
+      ]);
+    }
+    for (const st of this.stairs) {
+      if (!st.glow || !this.inView(st.center, st.glow.radius)) continue;
+      fillPolygonGradient(d, st.glow.poly, st.glow.center, st.glow.radius, [
+        [0, 0.42 * pulse],
+        [0.5, 0.18 * pulse],
         [1, 0],
       ]);
     }
@@ -812,6 +853,12 @@ export class Renderer {
     }
   }
 
+  private drawStairs(ctx: CanvasRenderingContext2D, s: Session): void {
+    for (const st of this.stairs) {
+      if (this.inView(st.center, 60)) drawStairwell(ctx, st.center, st.half, st.up, s.time);
+    }
+  }
+
   private drawFootprints(ctx: CanvasRenderingContext2D, s: Session): void {
     for (const f of s.footprints) {
       const age = s.time - f.born;
@@ -856,6 +903,16 @@ export class Renderer {
 
     if (s.player.hurtFlash < 0.6) {
       ctx.fillStyle = `rgba(180,20,40,${0.35 * (1 - s.player.hurtFlash / 0.6)})`;
+      ctx.fillRect(0, 0, w, h);
+    }
+    if (this.floorFade > 0) {
+      // Eyes adjusting after the stairs: black that opens from the centre.
+      const f = this.floorFade;
+      const open = Math.max(w, h) * (1.15 - f);
+      const g = ctx.createRadialGradient(w / 2, h / 2, Math.max(0, open * 0.35), w / 2, h / 2, Math.max(1, open));
+      g.addColorStop(0, `rgba(0,0,0,${f * f})`);
+      g.addColorStop(1, `rgba(0,0,0,${Math.min(1, f * 1.6)})`);
+      ctx.fillStyle = g;
       ctx.fillRect(0, 0, w, h);
     }
   }

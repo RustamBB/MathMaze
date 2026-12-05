@@ -42,6 +42,13 @@ Runs in the browser with no install. Works with a keyboard and mouse, or with to
   splashes, leaves wet boot prints for a few steps, and the noise draws
   shadows from much further away. Dust hangs in the air and only shows inside
   light beams, swirling as the traveller walks through it.
+- **Multi-floor towers**: some mazes have two or three floors joined by
+  staircases. You enter on the ground floor and the exit is on the top floor.
+  Each floor is its own maze, and the stairs are placed far apart so every
+  floor has to be crossed. Stairs going up glow with light from the floor
+  above; stairs going down drop into a dark pit behind a railing. Walking
+  onto them changes floor with a short fade, and the HUD shows the current
+  floor. Shadows can follow you up and down the stairs.
 - **Daily challenge**: one maze and one set of numbers per date, the same for
   every player, with your best time saved.
 - **Ambient music**: a generated drone with echoing bell notes, no audio files.
@@ -85,7 +92,7 @@ with `?debug` to get `window.mathmaze` for automated play-testing.
 ```
 src/
   core/   geometry, seeded RNG, i18n, storage, WebAudio synth
-  maze/   shape polygons → generic cell layout → carved maze, spatial indexes
+  maze/   shape polygons → generic cell layout (+ stacked floors) → carved maze, spatial indexes
   game/   levels, puzzles, world building, session (rules), lighting, renderer, input, game loop
   ui/     DOM menus, HUD, puzzle keypad, toasts
 tests/    maze, puzzle and world-building tests (Vitest)
@@ -94,3 +101,8 @@ tests/    maze, puzzle and world-building tests (Vitest)
 All maze shapes go through one path. Each shape only produces cell polygons.
 `buildLayout` finds shared edges between them, and the same generator, renderer
 and physics then work on any shape.
+
+Floors use the same path. `buildFloors` lays copies of one floor side by side,
+far apart in world space, and joins them with staircases: adjacencies with no
+shared edge. A staircase is the only link between its two floors, so the maze
+carver always keeps it open, and it never becomes a wall or a gate.

@@ -12,6 +12,8 @@ export interface ShapeSpec {
   /** Rows for grid shapes; ring count for polar. */
   rows: number;
   mask?: MaskKind;
+  /** Number of storeys joined by staircases (default 1). */
+  floors?: number;
 }
 
 /** One room of the maze, described by an arbitrary polygon. */
@@ -22,6 +24,16 @@ export interface Cell {
   bounds: Rect;
   /** Optional shading group chosen by the shape (e.g. the three faces of a cube). */
   tone?: number;
+  /** Storey this room is on (0 = ground floor) in multi-floor mazes. */
+  floor?: number;
+}
+
+/** A staircase joining a room to the room directly above it. */
+export interface Stair {
+  /** Room on the lower floor (stairs going up). */
+  lower: number;
+  /** Room on the upper floor (stairs going down). */
+  upper: number;
 }
 
 /** Two cells that touch along one or more edge segments. */
@@ -38,6 +50,10 @@ export interface CellLayout {
   /** Edges that belong to only one cell (the outer boundary). */
   boundary: Segment[];
   bounds: Rect;
+  /** Storey count; absent or 1 for single-floor mazes. */
+  floors?: number;
+  /** Staircases between consecutive floors (adjacencies with no shared edge). */
+  stairs?: Stair[];
 }
 
 export interface Maze {

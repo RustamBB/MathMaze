@@ -15,7 +15,8 @@ export type SoundName =
   | 'ignite'
   | 'crackle'
   | 'splash'
-  | 'drip';
+  | 'drip'
+  | 'stairs';
 
 interface Tone {
   freq: number;
@@ -75,6 +76,17 @@ const SOUNDS: Record<SoundName, Tone[]> = {
   drip: [
     { freq: 1900, to: 800, dur: 0.07, type: 'sine', gain: 0.05 },
     { freq: 1500, to: 900, dur: 0.05, type: 'sine', gain: 0.015, delay: 0.32 },
+  ],
+  // Four quick footfalls on stone steps, then a low hollow echo.
+  stairs: [
+    { freq: 110, to: 70, dur: 0.06, type: 'triangle', gain: 0.1 },
+    { freq: 600, dur: 0.04, noise: true, gain: 0.06 },
+    { freq: 120, to: 75, dur: 0.06, type: 'triangle', gain: 0.1, delay: 0.13 },
+    { freq: 650, dur: 0.04, noise: true, gain: 0.06, delay: 0.13 },
+    { freq: 130, to: 80, dur: 0.06, type: 'triangle', gain: 0.1, delay: 0.26 },
+    { freq: 700, dur: 0.04, noise: true, gain: 0.06, delay: 0.26 },
+    { freq: 140, to: 85, dur: 0.06, type: 'triangle', gain: 0.1, delay: 0.39 },
+    { freq: 55, to: 45, dur: 0.9, type: 'sine', gain: 0.08, delay: 0.42 },
   ],
 };
 

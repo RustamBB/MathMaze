@@ -26,7 +26,12 @@ type Base = Omit<LevelConfig, 'number' | 'seed'>;
  * Rows and columns that give a maze of roughly `g * g` rooms for each shape
  * (cells differ in size between shapes, so a fixed count would not).
  */
-export function sizedShape(kind: ShapeKind, g: number, mask?: MaskKind): ShapeSpec {
+export function sizedShape(kind: ShapeKind, g: number, mask?: MaskKind, floors = 1): ShapeSpec {
+  const spec = sizedFloor(kind, g, mask);
+  return floors > 1 ? { ...spec, floors } : spec;
+}
+
+function sizedFloor(kind: ShapeKind, g: number, mask?: MaskKind): ShapeSpec {
   const r = (k: number) => Math.max(3, Math.round(g * k));
   switch (kind) {
     case 'polar':
@@ -46,7 +51,11 @@ export function sizedShape(kind: ShapeKind, g: number, mask?: MaskKind): ShapeSp
   }
 }
 
-/** Compact campaign entry: shape, size, tier, path gates, side gates, batteries, shrines, shadows, drain. */
+/**
+ * Compact campaign entry: shape, size, tier, path gates, side gates,
+ * batteries, shrines, shadows, drain, mask, floors. `g` is the size of one
+ * floor, so a maze with several floors has that many times more rooms.
+ */
 function L(
   kind: ShapeKind,
   g: number,
@@ -58,8 +67,9 @@ function L(
   shadows: number,
   drain: number,
   mask?: MaskKind,
+  floors = 1,
 ): Base {
-  return { shape: sizedShape(kind, g, mask), tier, pathGates, sideGates, batteries, shrines, shadows, drain };
+  return { shape: sizedShape(kind, g, mask, floors), tier, pathGates, sideGates, batteries, shrines, shadows, drain };
 }
 
 /** Every shape appears early and then returns bigger and harder. */
@@ -72,22 +82,22 @@ const CAMPAIGN: Base[] = [
   L('octagon', 8, 2, 3, 2, 2, 1, 0, 0.6),
   L('cave', 9, 2, 3, 2, 3, 1, 1, 0.65),
   L('polar', 8, 2, 3, 2, 3, 1, 1, 0.7),
-  L('square', 11, 2, 3, 2, 3, 1, 1, 0.7, 'circle'),
+  L('square', 8, 2, 3, 2, 3, 1, 1, 0.7, undefined, 2),
   L('hex', 10, 3, 3, 2, 3, 1, 1, 0.75, 'diamond'),
   L('rhombille', 11, 3, 3, 3, 3, 2, 2, 0.75, 'circle'),
   L('pentagon', 11, 3, 3, 3, 3, 2, 2, 0.8),
   L('triangle', 10, 3, 4, 3, 3, 2, 2, 0.8),
-  L('cave', 12, 3, 4, 3, 4, 2, 2, 0.8),
+  L('cave', 9, 3, 4, 3, 4, 2, 2, 0.8, undefined, 2),
   L('octagon', 12, 3, 4, 3, 4, 2, 2, 0.85, 'circle'),
   L('polar', 11, 4, 4, 3, 4, 2, 3, 0.85),
-  L('square', 13, 4, 4, 3, 4, 2, 3, 0.85),
+  L('square', 9, 4, 5, 3, 4, 2, 3, 0.85, 'circle', 3),
   L('hex', 12, 4, 4, 4, 4, 2, 3, 0.9, 'circle'),
   L('rhombille', 14, 4, 5, 4, 5, 3, 3, 0.9, 'diamond'),
-  L('pentagon', 14, 4, 5, 4, 5, 3, 3, 0.9),
+  L('pentagon', 10, 4, 5, 4, 5, 3, 3, 0.9, undefined, 2),
   L('cave', 15, 5, 5, 4, 5, 3, 4, 0.95, 'circle'),
   L('triangle', 12, 5, 5, 4, 5, 3, 4, 0.95),
   L('octagon', 15, 5, 5, 5, 5, 3, 4, 1.0),
-  L('polar', 14, 5, 5, 5, 5, 3, 4, 1.0),
+  L('polar', 11, 5, 6, 5, 5, 3, 5, 1.0, undefined, 3),
 ];
 
 export const CAMPAIGN_LENGTH = CAMPAIGN.length;
@@ -107,7 +117,10 @@ export function levelConfig(n: number): LevelConfig {
   const extra = number - CAMPAIGN.length;
   const kind = ENDLESS_SHAPES[extra % ENDLESS_SHAPES.length];
   const grow = Math.min(10, Math.floor(extra / 2));
-  const shape = sizedShape(kind, 14 + grow, extra % 3 === 0 ? 'circle' : undefined);
+  // Every third endless level is a tower of two or three smaller floors.
+  const floors = extra % 3 === 2 ? 2 + (extra % 2) : 1;
+  const size = floors > 1 ? Math.round((14 + grow) * 0.72) : 14 + grow;
+  const shape = sizedShape(kind, size, extra % 3 === 0 ? 'circle' : undefined, floors);
   return {
     number,
     shape,
@@ -146,8 +159,10 @@ export function hashString(text: string): number {
 export function dailyConfig(date: string): LevelConfig {
   const seed = hashString(`mathmaze-daily-${date}`);
   const kind = ENDLESS_SHAPES[seed % ENDLESS_SHAPES.length];
-  const size = 11 + ((seed >>> 8) % 4);
-  const shape: ShapeSpec = sizedShape(kind, size, (seed >>> 4) % 2 === 0 ? 'circle' : undefined);
+  // One day in three the daily maze has two floors of a smaller size.
+  const floors = (seed >>> 12) % 3 === 0 ? 2 : 1;
+  const size = (floors > 1 ? 8 : 11) + ((seed >>> 8) % 4);
+  const shape: ShapeSpec = sizedShape(kind, size, (seed >>> 4) % 2 === 0 ? 'circle' : undefined, floors);
   return {
     number: 0,
     shape,

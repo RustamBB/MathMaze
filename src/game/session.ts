@@ -11,6 +11,7 @@ import {
 } from '../core/geometry';
 import type { MessageKey } from '../core/i18n';
 import { Rng } from '../core/rng';
+import { floorOf, stairLookup } from '../maze/floors';
 import { bfs } from '../maze/generate';
 import { CellLocator, SegmentIndex } from '../maze/spatial';
 import type { LevelConfig } from './levels';
@@ -26,6 +27,10 @@ const WRONG_COST = 15;
 const HINT_COST = 25;
 const MAX_HEARTS = 3;
 const SHRINE_ATTEMPTS = 3;
+/** Step this close to a staircase's centre to take it. */
+export const STAIR_RADIUS = 20;
+/** Walk this far from the stairs before they will carry you again. */
+const STAIR_REARM = 40;
 
 export interface Player {
   pos: Vec;
@@ -89,7 +94,7 @@ export interface Shadow {
 }
 
 export type PuzzleSource = { kind: 'gate'; gateId: number } | { kind: 'exit' } | { kind: 'shrine'; pickupId: number };
-export type InteractTarget = PuzzleSource | { kind: 'torch'; torchId: number };
+export type InteractTarget = PuzzleSource | { kind: 'torch'; torchId: number } | { kind: 'stairs'; up: boolean };
 
 /** Reach of a torch's light, world units. */
 export const TORCH_RADIUS = 175;
@@ -115,6 +120,7 @@ export type SessionEvent =
   | { type: 'puzzle'; active: ActivePuzzle }
   | { type: 'burst'; pos: Vec; hue: number; count?: number }
   | { type: 'ripple'; pos: Vec; strength: number }
+  | { type: 'floor'; floor: number; up: boolean }
   | { type: 'complete' }
   | { type: 'gameover' };
 
@@ -169,12 +175,17 @@ export class Session {
   readonly puddles: PuddleDef[];
   /** Seconds left in which shadows can hear the traveller (after a splash). */
   noiseTimer = 0;
+  /** For every cell, the staircase in it and the room it leads to. */
+  readonly stairAt: ({ to: number; up: boolean } | null)[];
+  /** Storeys in this maze (1 for a single floor). */
+  readonly floors: number;
 
   private readonly rng: Rng;
   private distField: Int32Array;
   private bumpTimer = 0;
   private puzzleCooldown = 0;
   private exitArmed = true;
+  private stairArmed = true;
   private readonly shrineArmed = new Set<number>();
   private sightTimer = 0;
   private tutorialFlags = new Set<string>();
@@ -188,6 +199,8 @@ export class Session {
     this.locator = new CellLocator(maze.layout.cells, maze.links);
     this.wallIndex = new SegmentIndex(maze.walls);
     this.visited = new Uint8Array(maze.layout.cells.length);
+    this.stairAt = stairLookup(maze.layout);
+    this.floors = maze.layout.floors ?? 1;
 
     const start = maze.layout.cells[maze.start];
     const firstStep = maze.solution[1];
@@ -244,10 +257,16 @@ export class Session {
     });
 
     if (config.number === 1) this.emit({ type: 'toast', key: 'toast.welcome', tone: 'info' });
+    if (this.floors > 1) this.emit({ type: 'toast', key: 'toast.stairsHint', tone: 'info' });
   }
 
   get maze() {
     return this.world.maze;
+  }
+
+  /** Storey the traveller is on, from 0. */
+  get floor(): number {
+    return floorOf(this.maze.layout, this.player.cell);
   }
 
   get light(): LightState {
@@ -297,6 +316,7 @@ export class Session {
     this.drainBattery(dt);
     this.updateCell();
     this.updateGates(dt, input);
+    this.updateStairs();
     this.updateTorches(dt);
     this.updateWater(dt);
     this.updatePickups();
@@ -422,6 +442,49 @@ export class Session {
       else if (g.from === cell && g.to === prev) g.unlocked = false;
     }
     if (cell === this.maze.exit) this.exitArmed = true;
+  }
+
+  // ---------------------------------------------------------------------
+  // Stairs
+  // ---------------------------------------------------------------------
+
+  private updateStairs(): void {
+    const p = this.player;
+    const stair = this.stairAt[p.cell];
+    if (!stair) {
+      this.stairArmed = true;
+      return;
+    }
+    const d = dist(p.pos, this.maze.layout.cells[p.cell].center);
+    if (d > STAIR_REARM) this.stairArmed = true;
+    if (d > STAIR_RADIUS + 14) return;
+    if (!this.interactTarget) this.interactTarget = { kind: 'stairs', up: stair.up };
+    if ((this.stairArmed && d < STAIR_RADIUS) || (this.interactPending && this.interactTarget.kind === 'stairs')) {
+      this.interactPending = false;
+      this.takeStairs(stair.to, stair.up);
+    }
+  }
+
+  /** Climbs or descends to `to`, arriving on the matching staircase. */
+  takeStairs(to: number, up: boolean): void {
+    const p = this.player;
+    const target = this.maze.layout.cells[to];
+    p.pos = { ...target.center };
+    p.cell = to;
+    p.moving = false;
+    // You arrive standing on the stairs: step off before they carry you back.
+    this.stairArmed = false;
+    this.markVisited(to);
+    this.distField = bfs(this.maze.links, to).dist;
+    const floor = this.floor;
+    this.emit({ type: 'sound', name: 'stairs' });
+    this.emit({ type: 'floor', floor, up });
+    this.emit({
+      type: 'toast',
+      key: floor === this.floors - 1 ? 'toast.topFloor' : up ? 'toast.floorUp' : 'toast.floorDown',
+      vars: { n: floor + 1, total: this.floors },
+      tone: 'info',
+    });
   }
 
   private revealGate(g: GateState): void {
@@ -724,7 +787,9 @@ export class Session {
       const huntRange = this.noiseTimer > 0 ? 14 : 7;
       const myDist = this.distField[s.cell];
       const hunting = !s.lit && myDist >= 0 && myDist <= huntRange;
-      const target = s.next === p.cell || s.cell === p.cell ? p.pos : cells[s.next].center;
+      // On a staircase a shadow walks to the stairs, then appears on the other floor.
+      const climbing = s.next !== s.cell && this.stairAt[s.cell]?.to === s.next;
+      const target = climbing ? cells[s.cell].center : s.next === p.cell || s.cell === p.cell ? p.pos : cells[s.next].center;
       const speed = s.lit ? 115 : hunting ? 92 : 50;
       const dx = target.x - s.pos.x;
       const dy = target.y - s.pos.y;
@@ -735,7 +800,12 @@ export class Session {
         s.pos.y += (dy / d) * step;
       }
 
-      if (s.next !== s.cell && dist(s.pos, cells[s.next].center) < 6) {
+      if (climbing && dist(s.pos, cells[s.cell].center) < 6) {
+        s.pos = { ...cells[s.next].center };
+        s.prev = s.cell;
+        s.cell = s.next;
+        if (s.cell === p.cell || dist(s.pos, p.pos) < 400) this.emit({ type: 'sound', name: 'shadow' });
+      } else if (s.next !== s.cell && dist(s.pos, cells[s.next].center) < 6) {
         s.prev = s.cell;
         s.cell = s.next;
       }
