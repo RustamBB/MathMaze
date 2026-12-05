@@ -20,9 +20,16 @@ Runs in the browser with no install. Works with a keyboard and mouse, or with to
 - **Battery** drains while the light is on. Batteries are scattered through
   the maze, and shrines refill the light when you solve their problem.
 - **Shadows** hunt you in the dark and flee from the light.
+- **A drawn traveller**: a top-down figure with a coat, backpack, bedroll and
+  flashlight. The legs follow a walk cycle driven by the distance actually
+  covered (so the traveller back-pedals when moving away from where they aim),
+  the arms swing, and boot prints fade on the floor behind them.
+- **Daily challenge**: one maze and one set of numbers per date, the same for
+  every player, with your best time saved.
+- **Ambient music**: a generated drone with echoing bell notes, no audio files.
 - 15 campaign levels plus endless levels, star ratings and saved progress.
 - Uzbek and English UI, an easy mode (seen numbers listed) and a hard mode (keep
-  them in your head), and synthesized sound with no asset files.
+  them in your head), and synthesized sound effects.
 
 ## Controls
 

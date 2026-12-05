@@ -34,10 +34,25 @@ export interface Player {
   lightOn: boolean;
   invulnerable: number;
   moving: boolean;
-  stepTimer: number;
   /** Seconds since the last damage, for the red flash. */
   hurtFlash: number;
+  /** Walk cycle in radians; a full turn is two steps. */
+  walkPhase: number;
+  /** Last direction of travel. */
+  moveAngle: number;
 }
+
+export interface Footprint {
+  pos: Vec;
+  angle: number;
+  /** Session time when the print was made. */
+  born: number;
+}
+
+/** How long footprints stay visible, in seconds. */
+export const FOOTPRINT_LIFE = 40;
+/** World units covered by one full walk cycle (two steps). */
+const STRIDE = 58;
 
 export interface GateState extends GateDef {
   open: boolean;
@@ -125,6 +140,7 @@ export class Session {
   /** Gate the player is standing at from the locked side, for HUD hints. */
   interactTarget: PuzzleSource | null = null;
   readonly events: SessionEvent[] = [];
+  readonly footprints: Footprint[] = [];
 
   private readonly rng: Rng;
   private distField: Int32Array;
@@ -160,8 +176,9 @@ export class Session {
       lightOn: true,
       invulnerable: 0,
       moving: false,
-      stepTimer: 0,
       hurtFlash: 99,
+      walkPhase: 0,
+      moveAngle: aim,
     };
     this.markVisited(maze.start);
 
@@ -252,14 +269,33 @@ export class Session {
     const steps = Math.max(1, Math.ceil(total / 4));
     const dir = { x: input.move.x / Math.hypot(input.move.x, input.move.y), y: input.move.y / Math.hypot(input.move.x, input.move.y) };
     const stepLen = total / steps;
+    const before = { ...p.pos };
     for (let i = 0; i < steps; i++) {
       p.pos.x += dir.x * stepLen;
       p.pos.y += dir.y * stepLen;
       this.resolveCollisions();
     }
-    p.stepTimer -= dt;
-    if (p.stepTimer <= 0) {
-      p.stepTimer = 0.32;
+    p.moveAngle = Math.atan2(dir.y, dir.x);
+    // The walk cycle advances with the distance actually covered, so sliding
+    // along a wall walks slowly and pushing into one does not walk at all.
+    const covered = Math.hypot(p.pos.x - before.x, p.pos.y - before.y);
+    if (covered < 0.05 * total) {
+      p.moving = false;
+      return;
+    }
+    const prevPhase = p.walkPhase;
+    p.walkPhase += (covered / STRIDE) * Math.PI * 2;
+    // A foot lands every half cycle.
+    if (Math.floor(p.walkPhase / Math.PI) !== Math.floor(prevPhase / Math.PI)) {
+      const side = Math.floor(p.walkPhase / Math.PI) % 2 === 0 ? 1 : -1;
+      const nx = -Math.sin(p.moveAngle);
+      const ny = Math.cos(p.moveAngle);
+      this.footprints.push({
+        pos: { x: p.pos.x + nx * side * 5 + dir.x * 6, y: p.pos.y + ny * side * 5 + dir.y * 6 },
+        angle: p.moveAngle,
+        born: this.time,
+      });
+      if (this.footprints.length > 160) this.footprints.shift();
       this.emit({ type: 'sound', name: 'step' });
     }
   }
@@ -350,7 +386,7 @@ export class Session {
     this.emit({ type: 'sound', name: 'reveal' });
     this.emit({ type: 'toast', key: 'toast.reveal', vars: { n: g.number }, tone: 'info' });
     this.emit({ type: 'burst', pos: g.center, hue: g.hue, count: 26 });
-    if (!this.tutorialFlags.has('firstGate') && this.config.number <= 2) {
+    if (!this.tutorialFlags.has('firstGate') && this.config.number >= 1 && this.config.number <= 2) {
       this.tutorialFlags.add('firstGate');
       this.emit({ type: 'toast', key: 'toast.firstGate', tone: 'info' });
     }
@@ -383,7 +419,7 @@ export class Session {
         this.interactTarget = { kind: 'gate', gateId: g.id };
         const toward = (g.center.x - p.pos.x) * input.move.x + (g.center.y - p.pos.y) * input.move.y;
         if (toward > 0) bumping = g;
-        if (!this.tutorialFlags.has('backside') && this.config.number <= 2) {
+        if (!this.tutorialFlags.has('backside') && this.config.number >= 1 && this.config.number <= 2) {
           this.tutorialFlags.add('backside');
           this.emit({ type: 'toast', key: 'toast.backside', tone: 'info' });
         }

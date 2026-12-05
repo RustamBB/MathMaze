@@ -681,3 +681,22 @@ h3 {
     display: none;
   }
 }
+
+.btn.daily {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-color: rgba(180, 147, 224, 0.5);
+  background: linear-gradient(180deg, rgba(180, 147, 224, 0.18), rgba(180, 147, 224, 0.06));
+}
+
+.btn.daily small {
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.stats .record {
+  color: var(--accent);
+  font-weight: 700;
+}

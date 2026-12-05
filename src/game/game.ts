@@ -2,9 +2,11 @@ import { Audio } from '../core/audio';
 import { setLang, t } from '../core/i18n';
 import { freshSeed } from '../core/rng';
 import {
+  emptyProgress,
   loadProgress,
   loadSettings,
   recordCompletion,
+  recordDaily,
   saveProgress,
   saveSettings,
   type Progress,
@@ -12,7 +14,7 @@ import {
 } from '../core/storage';
 import { Ui } from '../ui/ui';
 import { Input } from './input';
-import { levelConfig, type LevelConfig } from './levels';
+import { dailyConfig, dateKey, hashString, levelConfig, type LevelConfig } from './levels';
 import { Renderer } from './renderer';
 import { Session, type ActivePuzzle, type SessionEvent } from './session';
 
@@ -38,19 +40,25 @@ export class Game {
     this.progress = loadProgress();
     setLang(this.settings.lang);
     this.audio.enabled = this.settings.sound;
+    this.audio.musicEnabled = this.settings.music;
     this.isTouch = window.matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
 
     this.renderer = new Renderer(canvas);
     this.input = new Input(canvas);
     this.ui = new Ui(uiRoot, {
       play: (n) => this.startLevel(n),
+      daily: () => this.startDaily(),
       resume: () => this.resume(),
-      restart: () => this.session && this.startLevel(this.session.config.number),
+      restart: () => {
+        if (!this.session) return;
+        if (this.session.config.daily) this.startDaily();
+        else this.startLevel(this.session.config.number);
+      },
       toMenu: () => this.showMenu(),
       next: () => this.session && this.startLevel(this.session.config.number + 1),
       settingsChanged: (s) => this.applySettings(s),
       resetProgress: () => {
-        this.progress = { unlocked: 1, stars: {} };
+        this.progress = emptyProgress();
         saveProgress(this.progress);
         this.showMenu();
       },
@@ -113,6 +121,7 @@ export class Game {
     saveSettings(this.settings);
     setLang(this.settings.lang);
     this.audio.enabled = this.settings.sound;
+    this.audio.setMusic(this.settings.music);
     if (langChanged) document.title = `${t('app.title')}`;
   }
 
@@ -137,9 +146,18 @@ export class Game {
   }
 
   private startLevel(n: number): void {
+    this.startSession(levelConfig(n), freshSeed());
+  }
+
+  /** Today's challenge: same maze and same numbers for every player. */
+  private startDaily(): void {
+    const date = dateKey(new Date());
+    this.startSession(dailyConfig(date), hashString(`numbers-${date}`));
+  }
+
+  private startSession(config: LevelConfig, numberSeed: number): void {
     this.audio.unlock();
-    const config = levelConfig(n);
-    this.session = new Session(config, freshSeed());
+    this.session = new Session(config, numberSeed);
     this.activePuzzle = null;
     this.renderer.setSession(this.session);
     this.ui.hideScreen();
@@ -196,13 +214,20 @@ export class Game {
         break;
       case 'complete': {
         const stars = s.stars();
-        this.progress = recordCompletion(this.progress, s.config.number, stars);
+        let daily: { best: number; isNew: boolean } | undefined;
+        if (s.config.daily) {
+          const r = recordDaily(this.progress, s.config.daily, Math.round(s.stats.time * 10) / 10);
+          this.progress = r.progress;
+          daily = { best: this.progress.daily[s.config.daily], isNew: r.best };
+        } else {
+          this.progress = recordCompletion(this.progress, s.config.number, stars);
+        }
         saveProgress(this.progress);
         this.activePuzzle = null;
         this.setState('complete');
         // Let the puzzle dialog show its tick before the summary appears.
         window.setTimeout(() => {
-          if (this.session === s) this.ui.showComplete(s.config.number, s.stats, stars);
+          if (this.session === s) this.ui.showComplete(s.config, s.stats, stars, daily);
         }, 500);
         break;
       }

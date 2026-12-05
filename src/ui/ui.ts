@@ -1,12 +1,13 @@
 import { LANGS, t, tList, type MessageKey } from '../core/i18n';
 import type { Progress, Settings } from '../core/storage';
-import { CAMPAIGN_LENGTH, levelConfig } from '../game/levels';
+import { CAMPAIGN_LENGTH, dateKey, levelConfig, type LevelConfig } from '../game/levels';
 import { parseAnswer } from '../game/puzzles';
 import type { ActivePuzzle, AnswerResult, Session, Stats } from '../game/session';
 import type { Action } from '../game/input';
 
 export interface UiHandlers {
   play(level: number): void;
+  daily(): void;
   resume(): void;
   restart(): void;
   toMenu(): void;
@@ -105,6 +106,9 @@ export class Ui {
       case 'play':
         this.handlers.play(Number(arg));
         break;
+      case 'daily':
+        this.handlers.daily();
+        break;
       case 'levels':
         this.emitNav('levels');
         break;
@@ -167,6 +171,7 @@ export class Ui {
 
   showMenu(progress: Progress): void {
     const cont = progress.unlocked > 1;
+    const todayBest = progress.daily[dateKey(new Date())];
     this.hud.classList.add('hidden');
     this.show(
       'menu',
@@ -175,6 +180,9 @@ export class Ui {
        <div class="buttons">
          <button class="btn primary" data-act="play" data-arg="${cont ? progress.unlocked : 1}">
            ${esc(cont ? t('menu.continue', { n: progress.unlocked }) : t('menu.play'))}</button>
+         <button class="btn daily" data-act="daily">
+           <span>${esc(t('menu.daily'))}</span>
+           <small>${esc(todayBest !== undefined ? t('daily.best', { t: fmtTime(todayBest) }) : t('daily.new'))}</small></button>
          <button class="btn" data-act="levels">${esc(t('menu.levels'))}</button>
          <button class="btn" data-act="howto">${esc(t('menu.howto'))}</button>
          <button class="btn" data-act="settings">${esc(t('menu.settings'))}</button>
@@ -226,6 +234,11 @@ export class Ui {
            <button class="chip ${s.sound ? 'on' : ''}" data-act="setting" data-arg="sound:on">${esc(t('settings.on'))}</button>
            <button class="chip ${!s.sound ? 'on' : ''}" data-act="setting" data-arg="sound:off">${esc(t('settings.off'))}</button>
          </div></div>
+       <div class="setting"><label>${esc(t('settings.music'))}</label>
+         <div class="chips">
+           <button class="chip ${s.music ? 'on' : ''}" data-act="setting" data-arg="music:on">${esc(t('settings.on'))}</button>
+           <button class="chip ${!s.music ? 'on' : ''}" data-act="setting" data-arg="music:off">${esc(t('settings.off'))}</button>
+         </div></div>
        <div class="buttons row">
          <button class="btn danger" data-act="reset">${esc(t('settings.reset'))}</button>
          <button class="btn" data-act="menu">${esc(t('menu.back'))}</button>
@@ -239,6 +252,7 @@ export class Ui {
     if (key === 'lang' && (value === 'uz' || value === 'en')) this.settings.lang = value;
     if (key === 'memory' && (value === 'easy' || value === 'hard')) this.settings.memory = value;
     if (key === 'sound') this.settings.sound = value === 'on';
+    if (key === 'music') this.settings.music = value === 'on';
     this.handlers.settingsChanged(this.settings);
     this.showSettings(this.settings);
   }
@@ -275,20 +289,25 @@ export class Ui {
     });
   }
 
-  showComplete(level: number, stats: Stats, stars: number): void {
+  showComplete(config: LevelConfig, stats: Stats, stars: number, daily?: { best: number; isNew: boolean }): void {
+    const title = config.daily ? t('hud.daily', { d: config.daily }) : t('hud.level', { n: config.number });
+    const dailyLine = daily
+      ? `<li class="${daily.isNew ? 'record' : ''}">${esc(daily.isNew ? t('complete.newBest') : t('complete.best', { t: fmtTime(daily.best) }))}</li>`
+      : '';
     this.show(
       'complete',
       `<h2>${esc(t('complete.title'))}</h2>
        <div class="big-stars">${starsHtml(stars)}</div>
        <ul class="stats">
-         <li>${esc(t('hud.level', { n: level }))}</li>
+         <li>${esc(title)}</li>
          <li>${esc(t('complete.time', { t: fmtTime(stats.time) }))}</li>
+         ${dailyLine}
          <li>${esc(t('complete.recalled', { n: stats.recalled }))}</li>
          <li>${esc(t('complete.mistakes', { n: stats.mistakes + stats.hints }))}</li>
        </ul>
        <div class="buttons">
-         <button class="btn primary" data-act="next">${esc(t('complete.next'))}</button>
-         <button class="btn" data-act="restart">${esc(t('complete.retry'))}</button>
+         ${config.daily ? '' : `<button class="btn primary" data-act="next">${esc(t('complete.next'))}</button>`}
+         <button class="btn ${config.daily ? 'primary' : ''}" data-act="restart">${esc(t('complete.retry'))}</button>
          <button class="btn" data-act="menu">${esc(t('complete.menu'))}</button>
        </div>`,
       true,
@@ -297,7 +316,8 @@ export class Ui {
       if (e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();
-        this.handlers.next();
+        if (config.daily) this.handlers.restart();
+        else this.handlers.next();
       }
     });
   }
@@ -459,7 +479,8 @@ export class Ui {
     this.hudCache = key;
 
     const shape = t(`shape.${s.maze.shape.kind}` as MessageKey);
-    this.hud.querySelector('.hud-level')!.innerHTML = `<b>${esc(t('hud.level', { n: s.config.number }))}</b> <span>${esc(shape)}</span>`;
+    const label = s.config.daily ? t('hud.daily', { d: s.config.daily }) : t('hud.level', { n: s.config.number });
+    this.hud.querySelector('.hud-level')!.innerHTML = `<b>${esc(label)}</b> <span>${esc(shape)}</span>`;
     let hearts = '';
     for (let i = 0; i < 3; i++) hearts += `<span class="heart ${i < p.hearts ? 'on' : ''}">♥</span>`;
     this.hud.querySelector('.hud-hearts')!.innerHTML = hearts;

@@ -1,8 +1,9 @@
 import { dist, type Segment, type Vec } from '../core/geometry';
 import { CELL } from '../maze/shapes';
 import type { ShapeKind } from '../maze/types';
+import { drawFootprint, drawTraveller } from './character';
 import { castRays } from './lighting';
-import { PLAYER_RADIUS, type GateState, type Session } from './session';
+import { FOOTPRINT_LIFE, type GateState, type Session } from './session';
 
 interface Theme {
   bg: string;
@@ -100,7 +101,7 @@ export class Renderer {
       c.width = Math.round(this.width * this.dpr);
       c.height = Math.round(this.height * this.dpr);
     }
-    this.zoom = Math.max(0.55, Math.min(2.2, Math.min(this.width, this.height) / (CELL * 8)));
+    this.zoom = Math.max(0.75, Math.min(2.6, Math.min(this.width, this.height) / (CELL * 6.2)));
   }
 
   /** Prepares cached paths for a new session. */
@@ -194,6 +195,7 @@ export class Renderer {
 
     this.worldTransform(ctx);
     this.drawFloor(ctx);
+    this.drawFootprints(ctx, s);
     this.drawExit(ctx, s, false);
     this.drawPickups(ctx, s);
     this.drawWalls(ctx);
@@ -566,29 +568,26 @@ export class Renderer {
     }
   }
 
+  private drawFootprints(ctx: CanvasRenderingContext2D, s: Session): void {
+    for (const f of s.footprints) {
+      const age = s.time - f.born;
+      if (age > FOOTPRINT_LIFE) continue;
+      drawFootprint(ctx, f.pos, f.angle, 0.32 * (1 - age / FOOTPRINT_LIFE));
+    }
+  }
+
   private drawPlayer(ctx: CanvasRenderingContext2D, s: Session): void {
     const p = s.player;
     if (p.invulnerable > 0 && Math.floor(p.invulnerable * 10) % 2 === 0) return;
-    ctx.save();
-    ctx.translate(p.pos.x, p.pos.y);
-    // Cloak.
-    ctx.fillStyle = '#3b2f52';
-    ctx.beginPath();
-    ctx.arc(0, 0, PLAYER_RADIUS - 2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#d9c9ff';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    // Hood facing the aim direction.
-    ctx.rotate(p.aim);
-    ctx.fillStyle = '#efe6ff';
-    ctx.beginPath();
-    ctx.arc(2, 0, 5, 0, Math.PI * 2);
-    ctx.fill();
-    // Flashlight.
-    ctx.fillStyle = p.lightOn && p.battery > 0 ? '#ffe2a8' : '#666';
-    ctx.fillRect(PLAYER_RADIUS - 6, -2.5, 9, 5);
-    ctx.restore();
+    drawTraveller(ctx, {
+      pos: p.pos,
+      aim: p.aim,
+      moveAngle: p.moveAngle,
+      moving: p.moving,
+      walkPhase: p.walkPhase,
+      lightOn: p.lightOn && p.battery > 0,
+      time: s.time,
+    });
   }
 
   private drawParticles(ctx: CanvasRenderingContext2D): void {

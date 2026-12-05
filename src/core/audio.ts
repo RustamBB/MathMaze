@@ -57,10 +57,22 @@ const SOUNDS: Record<SoundName, Tone[]> = {
   shadow: [{ freq: 70, to: 50, dur: 0.6, type: 'sine', gain: 0.12 }],
 };
 
+/** A minor pentatonic, two octaves: calm but a little uneasy. */
+const BELL_NOTES = [220, 261.63, 293.66, 329.63, 392, 440, 523.25, 587.33];
+
+interface MusicGraph {
+  out: GainNode;
+  sources: OscillatorNode[];
+  bellBus: GainNode;
+  timer: number;
+}
+
 export class Audio {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
+  private music: MusicGraph | null = null;
   enabled = true;
+  musicEnabled = true;
 
   /** Must be called from a user gesture before sounds can play. */
   unlock(): void {
@@ -74,6 +86,111 @@ export class Audio {
     this.master = this.ctx.createGain();
     this.master.gain.value = 0.8;
     this.master.connect(this.ctx.destination);
+    if (this.musicEnabled) this.startMusic();
+  }
+
+  setMusic(on: boolean): void {
+    this.musicEnabled = on;
+    if (on) this.startMusic();
+    else this.stopMusic();
+  }
+
+  /** Slow evolving drone with sparse echoing bell notes, all synthesized. */
+  startMusic(): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.master || this.music || !this.musicEnabled) return;
+    const now = ctx.currentTime;
+    const out = ctx.createGain();
+    out.gain.setValueAtTime(0.0001, now);
+    out.gain.exponentialRampToValueAtTime(0.5, now + 4);
+    out.connect(this.master);
+
+    // Drone: detuned low voices through a slowly sweeping low-pass filter.
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 420;
+    filter.Q.value = 3;
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = 0.05;
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.value = 220;
+    lfo.connect(lfoGain);
+    lfoGain.connect(filter.frequency);
+    const droneGain = ctx.createGain();
+    droneGain.gain.value = 0.05;
+    filter.connect(droneGain);
+    droneGain.connect(out);
+    const sources: OscillatorNode[] = [lfo];
+    for (const [freq, type] of [
+      [55, 'sawtooth'],
+      [55.4, 'sawtooth'],
+      [82.4, 'triangle'],
+      [110.2, 'triangle'],
+    ] as [number, OscillatorType][]) {
+      const osc = ctx.createOscillator();
+      osc.type = type;
+      osc.frequency.value = freq;
+      osc.connect(filter);
+      sources.push(osc);
+    }
+
+    // Bells go through a feedback delay for a cavernous echo.
+    const bellBus = ctx.createGain();
+    bellBus.gain.value = 0.6;
+    const delay = ctx.createDelay(2);
+    delay.delayTime.value = 0.42;
+    const feedback = ctx.createGain();
+    feedback.gain.value = 0.42;
+    const wet = ctx.createGain();
+    wet.gain.value = 0.5;
+    bellBus.connect(out);
+    bellBus.connect(delay);
+    delay.connect(feedback);
+    feedback.connect(delay);
+    delay.connect(wet);
+    wet.connect(out);
+
+    for (const src of sources) src.start(now);
+    const timer = window.setInterval(() => {
+      if (Math.random() < 0.55) this.bell(BELL_NOTES[Math.floor(Math.random() * BELL_NOTES.length)]);
+    }, 2300);
+    this.music = { out, sources, bellBus, timer };
+  }
+
+  stopMusic(): void {
+    const ctx = this.ctx;
+    const m = this.music;
+    if (!ctx || !m) return;
+    this.music = null;
+    window.clearInterval(m.timer);
+    const now = ctx.currentTime;
+    m.out.gain.cancelScheduledValues(now);
+    m.out.gain.setValueAtTime(Math.max(0.0001, m.out.gain.value), now);
+    m.out.gain.exponentialRampToValueAtTime(0.0001, now + 1.2);
+    for (const src of m.sources) src.stop(now + 1.3);
+    window.setTimeout(() => m.out.disconnect(), 1500);
+  }
+
+  private bell(freq: number): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.music) return;
+    const now = ctx.currentTime;
+    for (const [mult, level] of [
+      [1, 0.05],
+      [2.01, 0.015],
+    ]) {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq * mult;
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.exponentialRampToValueAtTime(level, now + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 3);
+      osc.connect(g);
+      g.connect(this.music.bellBus);
+      osc.start(now);
+      osc.stop(now + 3.1);
+    }
   }
 
   play(name: SoundName): void {

@@ -16,6 +16,8 @@ export interface LevelConfig {
   drain: number;
   /** Seed for the maze layout, so a level keeps its shape between attempts. */
   seed: number;
+  /** Set for the daily challenge: the date (YYYY-MM-DD) it belongs to. */
+  daily?: string;
 }
 
 type Base = Omit<LevelConfig, 'number' | 'seed'>;
@@ -72,5 +74,51 @@ export function levelConfig(n: number): LevelConfig {
     shadows: Math.min(8, 4 + Math.floor(extra / 3)),
     drain: Math.min(1.3, 1.0 + extra * 0.02),
     seed: levelSeed(number),
+  };
+}
+
+/** Local calendar date as YYYY-MM-DD. */
+export function dateKey(d: Date): string {
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${d.getFullYear()}-${m}-${day}`;
+}
+
+/** FNV-1a hash of a string, used to turn a date into a seed. */
+export function hashString(text: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+/**
+ * The daily challenge: the same maze and the same gate numbers for everyone
+ * on a given date. Shape and size rotate through the week.
+ */
+export function dailyConfig(date: string): LevelConfig {
+  const seed = hashString(`mathmaze-daily-${date}`);
+  const kind = ENDLESS_SHAPES[seed % ENDLESS_SHAPES.length];
+  const size = 11 + (seed >>> 8) % 4;
+  const shape: ShapeSpec =
+    kind === 'polar'
+      ? { kind, cols: 0, rows: 7 + (size % 3) }
+      : kind === 'triangle'
+        ? { kind, cols: size * 2 - 3, rows: size - 2 }
+        : { kind, cols: size, rows: size, mask: (seed >>> 4) % 2 === 0 ? 'circle' : undefined };
+  return {
+    number: 0,
+    shape,
+    tier: 4,
+    pathGates: 4,
+    sideGates: 3,
+    batteries: 4,
+    shrines: 2,
+    shadows: 3,
+    drain: 0.85,
+    seed,
+    daily: date,
   };
 }
