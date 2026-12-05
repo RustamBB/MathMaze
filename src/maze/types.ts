@@ -1,6 +1,8 @@
 import type { Rect, Segment, Vec } from '../core/geometry';
 
-export type ShapeKind = 'square' | 'hex' | 'triangle' | 'polar';
+export type ShapeKind = 'square' | 'hex' | 'triangle' | 'polar' | 'cave' | 'rhombille' | 'octagon' | 'pentagon';
+
+export const SHAPE_KINDS: readonly ShapeKind[] = ['square', 'hex', 'triangle', 'polar', 'cave', 'rhombille', 'octagon', 'pentagon'];
 export type MaskKind = 'rect' | 'circle' | 'diamond';
 
 export interface ShapeSpec {
@@ -18,6 +20,8 @@ export interface Cell {
   poly: Vec[];
   center: Vec;
   bounds: Rect;
+  /** Optional shading group chosen by the shape (e.g. the three faces of a cube). */
+  tone?: number;
 }
 
 /** Two cells that touch along one or more edge segments. */

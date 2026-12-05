@@ -45,6 +45,36 @@ const THEMES: Record<ShapeKind, Theme> = {
     wallShade: '#0e0a15',
     remembered: 'rgba(190,160,236,0.16)',
   },
+  cave: {
+    bg: '#080807',
+    floor: ['#22201c', '#272420', '#1d1b18'],
+    wall: '#c2b49a',
+    wallShade: '#0f0d0a',
+    remembered: 'rgba(194,180,154,0.16)',
+  },
+  rhombille: {
+    // Three faces of a cube: lit top, mid side, shadowed side.
+    bg: '#07070d',
+    floor: ['#363a60', '#23263f', '#121326'],
+    wall: '#a9b4ff',
+    wallShade: '#0a0b16',
+    remembered: 'rgba(169,180,255,0.16)',
+  },
+  octagon: {
+    // Palace halls (tone 0) and darker side chambers (tone 1).
+    bg: '#060a0a',
+    floor: ['#1d2a28', '#141e1d', '#192523'],
+    wall: '#e0cb8c',
+    wallShade: '#0d1110',
+    remembered: 'rgba(224,203,140,0.16)',
+  },
+  pentagon: {
+    bg: '#0b0707',
+    floor: ['#2b1d1c', '#231817', '#271a19'],
+    wall: '#e8a291',
+    wallShade: '#130b0a',
+    remembered: 'rgba(232,162,145,0.16)',
+  },
 };
 
 interface Particle {
@@ -122,7 +152,7 @@ export class Renderer {
     const cells = session.maze.layout.cells;
     this.floorPaths = [new Path2D(), new Path2D(), new Path2D()];
     for (const c of cells) {
-      const path = this.floorPaths[(Math.imul(c.id + 1, 2654435761) >>> 0) % 3];
+      const path = this.floorPaths[c.tone ?? (Math.imul(c.id + 1, 2654435761) >>> 0) % 3];
       tracePolygon(path, c.poly);
     }
     this.wallPath = new Path2D();

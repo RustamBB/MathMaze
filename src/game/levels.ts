@@ -1,4 +1,4 @@
-import type { ShapeKind, ShapeSpec } from '../maze/types';
+import { SHAPE_KINDS, type MaskKind, type ShapeKind, type ShapeSpec } from '../maze/types';
 import type { Tier } from './puzzles';
 
 export interface LevelConfig {
@@ -22,27 +22,77 @@ export interface LevelConfig {
 
 type Base = Omit<LevelConfig, 'number' | 'seed'>;
 
+/**
+ * Rows and columns that give a maze of roughly `g * g` rooms for each shape
+ * (cells differ in size between shapes, so a fixed count would not).
+ */
+export function sizedShape(kind: ShapeKind, g: number, mask?: MaskKind): ShapeSpec {
+  const r = (k: number) => Math.max(3, Math.round(g * k));
+  switch (kind) {
+    case 'polar':
+      return { kind, cols: 0, rows: Math.max(4, Math.min(14, Math.round(g * 0.62))) };
+    case 'triangle':
+      return { kind, cols: 2 * g - 2, rows: Math.max(4, g - 1), mask };
+    case 'cave':
+      return { kind, cols: r(0.8), rows: r(0.8), mask };
+    case 'rhombille':
+      return { kind, cols: r(0.6), rows: r(0.6), mask };
+    case 'octagon':
+      return { kind, cols: r(0.65), rows: r(0.65), mask };
+    case 'pentagon':
+      return { kind, cols: r(0.9), rows: r(0.9), mask };
+    default:
+      return { kind, cols: g, rows: g, mask };
+  }
+}
+
+/** Compact campaign entry: shape, size, tier, path gates, side gates, batteries, shrines, shadows, drain. */
+function L(
+  kind: ShapeKind,
+  g: number,
+  tier: Tier,
+  pathGates: number,
+  sideGates: number,
+  batteries: number,
+  shrines: number,
+  shadows: number,
+  drain: number,
+  mask?: MaskKind,
+): Base {
+  return { shape: sizedShape(kind, g, mask), tier, pathGates, sideGates, batteries, shrines, shadows, drain };
+}
+
+/** Every shape appears early and then returns bigger and harder. */
 const CAMPAIGN: Base[] = [
-  { shape: { kind: 'square', cols: 6, rows: 6 }, tier: 1, pathGates: 1, sideGates: 1, batteries: 1, shrines: 0, shadows: 0, drain: 0.45 },
-  { shape: { kind: 'square', cols: 8, rows: 7 }, tier: 1, pathGates: 2, sideGates: 1, batteries: 2, shrines: 1, shadows: 0, drain: 0.55 },
-  { shape: { kind: 'hex', cols: 7, rows: 7 }, tier: 1, pathGates: 2, sideGates: 2, batteries: 2, shrines: 1, shadows: 0, drain: 0.6 },
-  { shape: { kind: 'triangle', cols: 13, rows: 7 }, tier: 2, pathGates: 2, sideGates: 2, batteries: 2, shrines: 1, shadows: 0, drain: 0.65 },
-  { shape: { kind: 'polar', cols: 0, rows: 5 }, tier: 2, pathGates: 3, sideGates: 2, batteries: 2, shrines: 1, shadows: 0, drain: 0.7 },
-  { shape: { kind: 'square', cols: 11, rows: 11, mask: 'circle' }, tier: 2, pathGates: 3, sideGates: 2, batteries: 3, shrines: 1, shadows: 1, drain: 0.7 },
-  { shape: { kind: 'hex', cols: 10, rows: 10, mask: 'diamond' }, tier: 3, pathGates: 3, sideGates: 2, batteries: 3, shrines: 1, shadows: 1, drain: 0.75 },
-  { shape: { kind: 'triangle', cols: 17, rows: 9 }, tier: 3, pathGates: 3, sideGates: 3, batteries: 3, shrines: 2, shadows: 2, drain: 0.8 },
-  { shape: { kind: 'polar', cols: 0, rows: 7 }, tier: 3, pathGates: 4, sideGates: 3, batteries: 3, shrines: 2, shadows: 2, drain: 0.8 },
-  { shape: { kind: 'square', cols: 13, rows: 13 }, tier: 3, pathGates: 4, sideGates: 3, batteries: 4, shrines: 2, shadows: 2, drain: 0.85 },
-  { shape: { kind: 'hex', cols: 12, rows: 12, mask: 'circle' }, tier: 4, pathGates: 4, sideGates: 3, batteries: 4, shrines: 2, shadows: 3, drain: 0.85 },
-  { shape: { kind: 'triangle', cols: 21, rows: 11 }, tier: 4, pathGates: 4, sideGates: 4, batteries: 4, shrines: 2, shadows: 3, drain: 0.9 },
-  { shape: { kind: 'polar', cols: 0, rows: 9 }, tier: 4, pathGates: 5, sideGates: 4, batteries: 5, shrines: 3, shadows: 3, drain: 0.9 },
-  { shape: { kind: 'square', cols: 17, rows: 17, mask: 'diamond' }, tier: 5, pathGates: 5, sideGates: 4, batteries: 5, shrines: 3, shadows: 4, drain: 0.95 },
-  { shape: { kind: 'hex', cols: 14, rows: 14 }, tier: 5, pathGates: 5, sideGates: 5, batteries: 5, shrines: 3, shadows: 4, drain: 1.0 },
+  L('square', 6, 1, 1, 1, 1, 0, 0, 0.45),
+  L('hex', 7, 1, 2, 1, 2, 1, 0, 0.5),
+  L('rhombille', 7, 1, 2, 1, 2, 1, 0, 0.55),
+  L('pentagon', 7, 1, 2, 2, 2, 1, 0, 0.55),
+  L('triangle', 8, 2, 2, 2, 2, 1, 0, 0.6),
+  L('octagon', 8, 2, 3, 2, 2, 1, 0, 0.6),
+  L('cave', 9, 2, 3, 2, 3, 1, 1, 0.65),
+  L('polar', 8, 2, 3, 2, 3, 1, 1, 0.7),
+  L('square', 11, 2, 3, 2, 3, 1, 1, 0.7, 'circle'),
+  L('hex', 10, 3, 3, 2, 3, 1, 1, 0.75, 'diamond'),
+  L('rhombille', 11, 3, 3, 3, 3, 2, 2, 0.75, 'circle'),
+  L('pentagon', 11, 3, 3, 3, 3, 2, 2, 0.8),
+  L('triangle', 10, 3, 4, 3, 3, 2, 2, 0.8),
+  L('cave', 12, 3, 4, 3, 4, 2, 2, 0.8),
+  L('octagon', 12, 3, 4, 3, 4, 2, 2, 0.85, 'circle'),
+  L('polar', 11, 4, 4, 3, 4, 2, 3, 0.85),
+  L('square', 13, 4, 4, 3, 4, 2, 3, 0.85),
+  L('hex', 12, 4, 4, 4, 4, 2, 3, 0.9, 'circle'),
+  L('rhombille', 14, 4, 5, 4, 5, 3, 3, 0.9, 'diamond'),
+  L('pentagon', 14, 4, 5, 4, 5, 3, 3, 0.9),
+  L('cave', 15, 5, 5, 4, 5, 3, 4, 0.95, 'circle'),
+  L('triangle', 12, 5, 5, 4, 5, 3, 4, 0.95),
+  L('octagon', 15, 5, 5, 5, 5, 3, 4, 1.0),
+  L('polar', 14, 5, 5, 5, 5, 3, 4, 1.0),
 ];
 
 export const CAMPAIGN_LENGTH = CAMPAIGN.length;
 
-const ENDLESS_SHAPES: ShapeKind[] = ['square', 'hex', 'triangle', 'polar'];
+const ENDLESS_SHAPES: readonly ShapeKind[] = SHAPE_KINDS;
 
 function levelSeed(n: number): number {
   return (Math.imul(n, 2654435761) ^ 0x5bd1e995) >>> 0;
@@ -57,12 +107,7 @@ export function levelConfig(n: number): LevelConfig {
   const extra = number - CAMPAIGN.length;
   const kind = ENDLESS_SHAPES[extra % ENDLESS_SHAPES.length];
   const grow = Math.min(10, Math.floor(extra / 2));
-  const shape: ShapeSpec =
-    kind === 'polar'
-      ? { kind, cols: 0, rows: Math.min(14, 9 + Math.floor(grow / 2)) }
-      : kind === 'triangle'
-        ? { kind, cols: 21 + grow * 2, rows: 11 + grow }
-        : { kind, cols: 14 + grow, rows: 14 + grow, mask: extra % 3 === 0 ? 'circle' : undefined };
+  const shape = sizedShape(kind, 14 + grow, extra % 3 === 0 ? 'circle' : undefined);
   return {
     number,
     shape,
@@ -101,13 +146,8 @@ export function hashString(text: string): number {
 export function dailyConfig(date: string): LevelConfig {
   const seed = hashString(`mathmaze-daily-${date}`);
   const kind = ENDLESS_SHAPES[seed % ENDLESS_SHAPES.length];
-  const size = 11 + (seed >>> 8) % 4;
-  const shape: ShapeSpec =
-    kind === 'polar'
-      ? { kind, cols: 0, rows: 7 + (size % 3) }
-      : kind === 'triangle'
-        ? { kind, cols: size * 2 - 3, rows: size - 2 }
-        : { kind, cols: size, rows: size, mask: (seed >>> 4) % 2 === 0 ? 'circle' : undefined };
+  const size = 11 + ((seed >>> 8) % 4);
+  const shape: ShapeSpec = sizedShape(kind, size, (seed >>> 4) % 2 === 0 ? 'circle' : undefined);
   return {
     number: 0,
     shape,

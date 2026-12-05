@@ -45,7 +45,7 @@ export class VertexRegistry {
  * Turns a list of cell polygons into a layout: shared polygon edges become
  * adjacencies, unshared edges become the outer boundary.
  */
-export function buildLayout(polygons: Vec[][]): CellLayout {
+export function buildLayout(polygons: Vec[][], tones?: readonly (number | undefined)[]): CellLayout {
   const registry = new VertexRegistry();
   const cells: Cell[] = [];
   const edgeOwners = new Map<string, { cells: number[]; v1: number; v2: number }>();
@@ -61,6 +61,7 @@ export function buildLayout(polygons: Vec[][]): CellLayout {
 
     const poly = cleanIds.map((id) => registry.points[id]);
     cells.push({
+      tone: tones?.[cellId],
       id: cellId,
       poly,
       center: polygonCentroid(poly),

@@ -700,3 +700,27 @@ h3 {
   color: var(--accent);
   font-weight: 700;
 }
+
+.shape-cave {
+  border: none;
+  background: #c2b49a;
+  clip-path: polygon(8% 18%, 62% 4%, 96% 30%, 86% 88%, 30% 96%, 2% 62%);
+}
+
+.shape-rhombille {
+  border: none;
+  background: linear-gradient(135deg, #c9d0ff 0 50%, #7d87d8 50% 100%);
+  clip-path: polygon(50% 0, 95% 25%, 95% 75%, 50% 100%, 5% 75%, 5% 25%);
+}
+
+.shape-octagon {
+  border: none;
+  background: #e0cb8c;
+  clip-path: polygon(30% 0, 70% 0, 100% 30%, 100% 70%, 70% 100%, 30% 100%, 0 70%, 0 30%);
+}
+
+.shape-pentagon {
+  border: none;
+  background: #e8a291;
+  clip-path: polygon(50% 0, 100% 38%, 100% 100%, 0 100%, 0 38%);
+}

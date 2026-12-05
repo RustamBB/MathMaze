@@ -9,9 +9,18 @@ Runs in the browser with no install. Works with a keyboard and mouse, or with to
 
 ## Features
 
-- **Four maze shapes**, all procedurally generated: square halls, honeycomb
-  (hex), triangle caves and a round tower (polar rings). Square and hex boards can
-  also use circle or diamond masks.
+- **Eight maze shapes**, all procedurally generated:
+  - square halls
+  - honeycomb (hex)
+  - triangle caves
+  - a round tower (polar rings)
+  - a wild cave (crooked rooms on a jittered grid)
+  - cube halls (rhombille: three rhombi per hexagon, shaded like cubes)
+  - an octagon palace (4.8.8: big octagonal halls joined by small chambers)
+  - pentagon houses (prismatic pentagonal tiling)
+
+  Most shapes can also use circle or diamond masks, and a test checks that
+  every doorway and room in every shape is wide enough for the traveller.
 - **Real-time lighting**: the flashlight cone and the ambient glow are
   ray-cast against the walls, so you only see what the light actually reaches.
   Walls you have already passed stay faintly in memory.
@@ -36,7 +45,7 @@ Runs in the browser with no install. Works with a keyboard and mouse, or with to
 - **Daily challenge**: one maze and one set of numbers per date, the same for
   every player, with your best time saved.
 - **Ambient music**: a generated drone with echoing bell notes, no audio files.
-- 15 campaign levels plus endless levels, star ratings and saved progress.
+- 24 campaign levels that bring in every shape early, plus endless levels, star ratings and saved progress.
 - Uzbek and English UI, an easy mode (seen numbers listed) and a hard mode (keep
   them in your head), and synthesized sound effects.
 

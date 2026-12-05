@@ -98,6 +98,10 @@ const uz = {
   'shape.hex': 'Asal uyalari',
   'shape.triangle': "Uchburchak g'orlar",
   'shape.polar': 'Doira minorasi',
+  'shape.cave': "Tabiiy g'or",
+  'shape.rhombille': 'Kub zallari',
+  'shape.octagon': 'Sakkiz burchakli saroy',
+  'shape.pentagon': 'Besh burchakli uylar',
   'touch.light': 'Chiroq',
   'touch.act': 'E',
 };
@@ -203,6 +207,10 @@ const en: Dict = {
   'shape.hex': 'Honeycomb',
   'shape.triangle': 'Triangle caves',
   'shape.polar': 'Round tower',
+  'shape.cave': 'Wild cave',
+  'shape.rhombille': 'Cube halls',
+  'shape.octagon': 'Octagon palace',
+  'shape.pentagon': 'Pentagon houses',
   'touch.light': 'Light',
   'touch.act': 'E',
 };
